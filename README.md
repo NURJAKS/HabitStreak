@@ -10,8 +10,8 @@
 [![Flet 1.1.2](https://img.shields.io/badge/Flet-1.1.2-4F46E5?style=for-the-badge&logo=flutter&logoColor=white)](https://flet.dev/)
 [![SQLite 3](https://img.shields.io/badge/SQLite-3-0284C7?style=for-the-badge&logo=sqlite&logoColor=white)](https://sqlite.org/)
 [![Languages](https://img.shields.io/badge/Languages-KZ%20%7C%20RU%20%7C%20EN-FF5722?style=for-the-badge)](#-key-features)
-[![Tests](https://img.shields.io/badge/Tests-47%20Passing-10B981?style=for-the-badge)](#-testing--code-quality)
-[![Coverage](https://img.shields.io/badge/Coverage-92%25-10B981?style=for-the-badge)](#-testing--code-quality)
+[![Tests](https://img.shields.io/badge/Tests-48%20Passing-10B981?style=for-the-badge)](#-testing--code-quality)
+[![Coverage](https://img.shields.io/badge/Coverage-91%25-10B981?style=for-the-badge)](#-testing--code-quality)
 
 </div>
 
@@ -99,15 +99,19 @@ HabitStreak/
 └── tests/
     ├── test_service.py          # 25 unit tests for habits, logs, streaks, reports & backup
     ├── test_auth.py             # 4 unit tests for registration, auth, sessions, profile & BMI
-    ├── test_health_connect.py   # 13 integration tests for hybrid Health Connect & sensor math
+    ├── test_health_connect.py   # 14 integration tests for hybrid Health Connect, sensor & event dispatch
     └── test_mobile.py           # 5 UI controller tests for i18n, theme switch, auth & navigation
 ```
 
 ---
 
-## ⚡ Quick Start (Desktop / Web Preview)
+## ⚡ Step-by-Step Installation & Launch
 
-### 1. Clone & Set Up Virtual Environment
+### 1. Prerequisites
+- **Python 3.12+** and **Git** (required for Desktop, Web, and tests)
+- **Android Build Only (optional):** Flutter SDK (`3.47+`), Android SDK (API 26–36), and Java JDK 17 (Flet downloads/configures JDK & Android SDK tools automatically during `flet build apk` if missing)
+
+### 2. Clone & Install Dependencies
 
 ```bash
 git clone https://github.com/NURJAKS/HabitStreak.git
@@ -121,57 +125,57 @@ pip install -r requirements.txt
 pip install --no-deps -e packages/flet_health_steps
 ```
 
-### 2. *(Optional)* Seed Realistic Demo Data
+### 3. *(Optional)* Seed Sample Data
 
-Populate local SQLite (`activity_tracker.sqlite`) with 4 athletic habits (`Morning Run`, `Daily 10k Steps`, `Pushup Session`, `Water Hydration`) and streak logs:
+Populate local SQLite (`activity_tracker.sqlite`) with 4 sample habits (`Morning Run`, `Daily 10k Steps`, `Pushup Session`, `Water Hydration`), 7-day logs, and demo user `alex` / `streak2026`:
 
 ```bash
 python seed_demo.py
 ```
 
-### 3. Launch as Web App or Desktop Mobile Preview
+### 4. Choose How to Run HabitStreak
 
-#### 🌐 Option A — Web Application (Browser)
-Run HabitStreak directly in your browser (or open it from your phone's browser on the same Wi-Fi network):
-
+#### 🌐 Option A — Web Application (Browser / Mobile Browser on Wi-Fi)
 ```bash
-# Launch locally in your default browser
+# Open locally in your browser
 flet run --web main.py
 
-# Or bind to a specific port / LAN IP so your phone can open http://<YOUR_PC_IP>:8550
+# Or expose on your local network so your phone can open http://<YOUR_PC_IP>:8550
 flet run --web --host 0.0.0.0 --port 8550 main.py
 ```
 
-#### 🖥️ Option B — Desktop Mobile Viewport Preview
+#### 🖥️ Option B — Desktop Mobile Preview Window
 ```bash
 flet run main.py
 ```
 
+#### 📱 Option C — Standalone Android APK (No PC / No Server Needed)
+See [Building & Installing the Android APK Locally](#-building--installing-the-android-apk-locally) below.
+
 ---
 
-## 👟 Testing & Using the Pedometer (Google Health Connect)
+## 👟 Pedometer Setup & Verification (Hybrid Health Connect + Sensor)
 
-Follow these steps in either the **Web App**, **Desktop Preview**, or **Android APK** to verify step counting and automatic streak updates:
+HabitStreak supports **both** real on-device step tracking on Android and an interactive demo simulator on Web/Desktop:
 
-1. **Enter the App**: Log in, register an account, or tap **Continue as Guest** (if you ran `python seed_demo.py`, you can log in with `alex` / `streak2026`).
-2. **Open the Habits Tab (`🔥 Habits`)**: Locate the **Google Health Connect** card at the top of the screen below the KPI counters.
-3. **Connect & Initial Sync**:
-   - Tap **`CONNECT GOOGLE HEALTH`** to authorize step syncing and link/create your **`Daily Steps`** (`10,000 steps`) habit.
-   - The card immediately switches to **`Connected & Tracking`**, shows your synced daily step count (starting at `7,450 / 10,000 steps` in demo/simulation mode), progress bar, percentage, and last sync timestamp.
-4. **Test Live Step Increment & Automatic Streak Completion**:
-   - Tap **`+1,000 Steps Demo`** repeatedly (`7,450` → `8,450` → `9,450` → `10,450`).
-   - Once steps reach **`10,000+` (`100%`)**, the progress bar turns **Radiant Flame (`#FF5722`)**, the **`Daily Steps`** habit card marks itself completed for today, and the **Day Streak** counter increments automatically.
-   - Tap **`SYNC STEPS`** at any time to re-sync today's steps and backfill the last 7 days into SQLite.
-5. **Verify 7-Day Analytics & Check-In**:
-   - Open the **`📊 Weekly`** tab to see synced steps reflected in your 7-Day Consistency Chain and total weekly step volume.
-   - Open the **`✅ Check-In`** tab and select `Daily Steps` to confirm the ring progress matches your synced step total.
-6. **Configure Auto-Sync & Disconnect**:
-   - Open the **`👤 Profile`** tab → **Google Health Connect** card.
-   - Toggle **`Auto-sync steps on launch`** on/off, or tap **`DISCONNECT`** to revoke syncing.
+### On a Physical Android Phone (`HabitStreak.apk`)
+1. **Install & Open:** Install the APK and sign in (or tap **Continue as Guest**).
+2. **Connect Pedometer:** On the **`🔥 Habits`** tab, tap **`CONNECT GOOGLE HEALTH`** inside the **Google Health Connect** card.
+3. **Grant Permissions:**
+   - Tap **Allow** on *"Allow HabitStreak to access your physical activity?"* (`ACTIVITY_RECOGNITION`).
+   - Grant **Steps (Read)** permission on the **Health Connect** screen (if Health Connect is enabled on your phone; Android 14+ has it built into **Settings → Security & privacy → Health Connect**, Android 9–13 uses the Play Store *Health Connect* app).
+4. *(Optional — For Background & 7-Day History)* **Sync Google Fit / Samsung Health:**
+   - Open **Google Fit → Profile → Settings → Sync Fit with Health Connect → ON** (allow writing **Steps**).
+5. **Verify Live Real Step Counting:**
+   - On a fresh install, the counter starts at **`0 / 10,000 steps`** (no mock data). Android's hardware `TYPE_STEP_COUNTER` records your current post-boot count as today's baseline.
+   - Hold your phone or put it in your pocket and **walk 20–30 steady steps** *(Android filters out shakes and flushes steps in batches after ~5–10 continuous steps)*.
+   - Check the green diagnostic line under the progress bar (`Source: Hardware Pedometer` or `Google Health Connect • Sensor: <raw> • HC: <count> • walking`) — both `Sensor:` and your daily step counter will increase with your real movement.
+   - Tap **`SYNC STEPS`** at any time (or switch back to the app) to merge Health Connect history and update your streak.
 
-> **How Hybrid Mode Works on Android vs. Web/Desktop:**
-> - **On a physical Android phone (`HabitStreak.apk`):** Tapping **`CONNECT GOOGLE HEALTH`** requests Android's `ACTIVITY_RECOGNITION` and Health Connect `READ_STEPS` permissions. HabitStreak reads your daily & 7-day step counts from **Google Health Connect** (Google Fit, Samsung Health, smartwatches) when available, and simultaneously listens to the phone's built-in **hardware pedometer (`TYPE_STEP_COUNTER`)** so steps still count live even if Health Connect is not configured (automatically handling phone reboots and midnight rollovers in SQLite).
-> - **On Web / Desktop Preview:** Uses the built-in step simulator (`+1,000 Steps Demo`) so you can test the progress bar, streak completion, and weekly analytics without a physical step sensor.
+### On Web / Desktop Preview (Demo Simulator)
+1. Open the **`🔥 Habits`** tab and tap **`CONNECT GOOGLE HEALTH`**.
+2. Tap **`+1,000 Steps Demo`** (`7,450` → `8,450` → `9,450` → `10,450`) to simulate walking, hit the `10,000`-step goal, turn the bar **Radiant Flame (`#FF5722`)**, and verify automatic **Day Streak** + **`📊 Weekly`** analytics updates.
+3. Open **`👤 Profile`** to toggle **`Auto-sync steps on launch`** or **`DISCONNECT`**.
 
 ---
 
@@ -182,7 +186,7 @@ Install development dependencies (`pytest`, `pytest-cov`, `ruff`) and run the fu
 ```bash
 pip install -r requirements-dev.txt
 
-# Run all 47 unit & UI tests with line-by-line coverage report
+# Run all 48 unit & UI tests with line-by-line coverage report
 pytest --cov=tracker --cov-report=term-missing
 
 # Verify clean code formatting & static lint rules
@@ -194,10 +198,10 @@ ruff check .
 | `tracker/db.py` | 11 | **100%** | Schema initialization, FK enforcement |
 | `tracker/i18n.py` | 11 | **100%** | Complete `kz`/`ru`/`en` lookup & interpolation |
 | `tracker/service.py` | 297 | **96%** | Streak grace periods, 7-day reports, sensor deltas, atomic backup |
-| `tracker/health_connect.py` | 181 | **89%** | Hybrid Health Connect + hardware pedometer sync & simulation |
-| `tracker/mobile.py` | 625 | **91%** | 5-tab UI, pedometer card, dark/light switch, trilingual switching |
 | `tracker/auth.py` | 144 | **94%** | Salted SHA-256 hashing, persistent session, profile updates, BMI |
-| **Total Suite** | **1,270** | **92%** | **47 / 47 tests passing · 0 Ruff lint errors** |
+| `tracker/health_connect.py` | 194 | **89%** | Hybrid Health Connect + hardware pedometer sync & simulation |
+| `tracker/mobile.py` | 643 | **89%** | 5-tab UI, pedometer card, dark/light switch, trilingual switching |
+| **Total Suite** | **1,301** | **91%** | **48 / 48 tests passing · 0 Ruff lint errors** |
 
 ---
 
