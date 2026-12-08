@@ -160,8 +160,9 @@ def test_gemini_api_success_and_graceful_fallback(monkeypatch: pytest.MonkeyPatc
     assert get_chat_history(db) == []
 
 
-def test_ui_ai_coach_interactions() -> None:
+def test_ui_ai_coach_interactions(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify floating circular AI button, compact chat popup, key saving, and chat actions."""
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     fake_page = MagicMock(spec=ft.Page)
     db = connect(":memory:")
     ui = ActivityTrackerUI(fake_page, db, initial_lang="ru")

@@ -108,11 +108,19 @@ def test_medication_crud_schedule_missed_taken_and_history() -> None:
 
 
 def test_ui_medication_reminder_workflow() -> None:
-    """Verify Habits tab '💊 Дәрі ішу керек' modal, mark taken, due alerts, and history toggle."""
+    """Verify floating Medication button above '+' FAB, modal, mark taken, due alerts & history."""
     fake_page = MagicMock(spec=ft.Page)
     db = connect(":memory:")
     ui = ActivityTrackerUI(fake_page, db, initial_lang="ru")
     ui._on_guest_login()
+
+    # Floating purple medication button visible on Habits tab, hidden on Profile tab
+    assert ui.med_fab_overlay.visible is True
+    assert ui._build_medication_section() is None  # No empty clutter card on Habits tab!
+    ui.render_tab(4)
+    assert ui.med_fab_overlay.visible is False
+    ui.render_tab(0)
+    assert ui.med_fab_overlay.visible is True
 
     ui.open_med_sheet()
     assert fake_page.show_dialog.called
@@ -125,6 +133,7 @@ def test_ui_medication_reminder_workflow() -> None:
     ui._on_add_medication()
     assert ui.last_error is False
     assert len(list_medications(db)) == 1
+    assert ui._build_medication_section() is not None  # Compact next-dose card appears!
 
     # Trigger due alert once at 21:00
     due = ui.check_due_medication_alerts(now=datetime(2026, 12, 8, 21, 0))

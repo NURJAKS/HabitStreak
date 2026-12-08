@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: habitstreak
+    runtime: docker
+    plan: free
+    envVars:
+      - key: PORT
+        value: "8550"
+      - key: GEMINI_API_KEY
+        sync: false

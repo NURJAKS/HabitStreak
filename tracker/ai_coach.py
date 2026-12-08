@@ -30,10 +30,12 @@ try:
 except ImportError:  # pragma: no cover - optional on Android APK
     pass
 
-GEMINI_MODEL = "gemini-2.5-flash"
-GEMINI_API_URL = (
-    f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
 )
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
 _LANG_NAMES = {
     "en": "English",
@@ -385,50 +387,61 @@ def _call_gemini_api(
     lang: str = "ru",
     timeout: float = 12.0,
 ) -> str:
-    """Send anonymized context and prompt to Gemini API and return reply text."""
+    """Send compact anonymized context to lightweight Gemini model and return reply text."""
     lang_name = _LANG_NAMES.get(lang, "English")
     system_instruction = (
-        f"You are HabitStreak AI Coach, a friendly fitness and habit-building trainer. "
-        f"Always respond strictly in {lang_name}. "
-        f"Be concise (2-5 sentences or short bullets), practical, and motivating. "
-        f"Use ONLY the anonymized habit metrics provided in JSON. "
-        f"CRITICAL SAFETY RULE: You are NOT a doctor. Never diagnose medical conditions, "
-        f"never suggest or adjust medications or dosages, and politely refer medical questions to a doctor."
+        f"You are HabitStreak AI Coach. Reply ONLY in {lang_name}. "
+        f"Be concise (2-4 short sentences or bullets), motivating, and practical. "
+        f"Use only the JSON stats provided. "
+        f"SAFETY: Not a doctor; never diagnose or suggest medications."
     )
 
-    combined_prompt = (
-        f"Anonymized athlete summary (JSON):\n"
-        f"{json.dumps(context, ensure_ascii=False)}\n\n"
-        f"User question:\n{user_message}"
-    )
+    compact_ctx = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
+    combined_prompt = f"Stats:{compact_ctx}\nQuestion:{user_message}"
 
     payload = {
         "system_instruction": {"parts": [{"text": system_instruction}]},
         "contents": [{"role": "user", "parts": [{"text": combined_prompt}]}],
         "generationConfig": {
-            "temperature": 0.7,
-            "maxOutputTokens": 350,
+            "temperature": 0.65,
+            "maxOutputTokens": 220,
         },
     }
+    encoded = json.dumps(payload).encode("utf-8")
+    quoted_key = urllib.parse.quote(api_key, safe="")
 
-    url = f"{GEMINI_API_URL}?key={urllib.parse.quote(api_key, safe='')}"
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        body = json.loads(resp.read().decode("utf-8"))
+    last_exc: Exception | None = None
+    for model_name in GEMINI_FALLBACK_MODELS:
+        url = f"{GEMINI_API_BASE}/{model_name}:generateContent?key={quoted_key}"
+        req = urllib.request.Request(
+            url,
+            data=encoded,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            candidates = body.get("candidates") or []
+            if not candidates:
+                raise ValueError("Empty Gemini response")
+            parts = (candidates[0].get("content") or {}).get("parts") or []
+            text = "".join(str(p.get("text", "")) for p in parts).strip()
+            if not text:
+                raise ValueError("No text in Gemini response")
+            return text
+        except (
+            urllib.error.URLError,
+            urllib.error.HTTPError,
+            TimeoutError,
+            OSError,
+            ValueError,
+            json.JSONDecodeError,
+        ) as exc:
+            last_exc = exc
+            continue
 
-    candidates = body.get("candidates") or []
-    if not candidates:
-        raise ValueError("Empty Gemini response")
-    parts = (candidates[0].get("content") or {}).get("parts") or []
-    text = "".join(str(p.get("text", "")) for p in parts).strip()
-    if not text:
-        raise ValueError("No text in Gemini response")
-    return text
+    raise last_exc or ValueError("Gemini API call failed")
 
 
 def ask_ai_coach(

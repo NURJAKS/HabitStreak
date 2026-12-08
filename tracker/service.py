@@ -215,29 +215,60 @@ def calculate_streak(
 def list_activities(
     db: sqlite3.Connection, reference_date: str | None = None
 ) -> list[dict[str, Any]]:
-    """List all activities enriched with streaks and today's progress ratio."""
+    """List all activities enriched with streaks and today's progress ratio.
+
+    Batch-loads all activity logs in a single SQL query to eliminate N+1 DB latency.
+    """
     rows = db.execute(
         "SELECT id, title, category, target_value, unit, created_at "
         "FROM activities ORDER BY id ASC"
     ).fetchall()
+    if not rows:
+        return []
+
+    ref_dt = parse_date(reference_date) if reference_date else None
     day_str = (
-        parse_date(reference_date).strftime(DATE_FMT)
-        if reference_date
+        ref_dt.strftime(DATE_FMT)
+        if ref_dt is not None
         else date.today().strftime(DATE_FMT)
     )
-    today_rows = db.execute(
-        "SELECT activity_id, actual_value FROM activity_logs WHERE log_date = ?",
-        (day_str,),
+
+    all_logs = db.execute(
+        "SELECT activity_id, log_date, actual_value, is_completed "
+        "FROM activity_logs ORDER BY activity_id ASC, log_date ASC"
     ).fetchall()
-    today_map = {int(r["activity_id"]): float(r["actual_value"]) for r in today_rows}
+
+    today_map: dict[int, float] = {}
+    completed_by_act: dict[int, list[date]] = {}
+    last_date_by_act: dict[int, date] = {}
+
+    for lr in all_logs:
+        aid = int(lr["activity_id"])
+        ld_str = str(lr["log_date"])
+        ld_dt = parse_date(ld_str)
+        last_date_by_act[aid] = ld_dt
+        if ld_str == day_str:
+            today_map[aid] = float(lr["actual_value"])
+        if int(lr["is_completed"]) == 1:
+            completed_by_act.setdefault(aid, []).append(ld_dt)
 
     result: list[dict[str, Any]] = []
     for row in rows:
         item = dict(row)
-        streaks = calculate_streak(db, item["id"], reference_date=reference_date)
-        today_val = today_map.get(item["id"], 0.0)
+        aid = int(item["id"])
+        comp_dates = completed_by_act.get(aid, [])
+        if comp_dates:
+            anchor = ref_dt if ref_dt is not None else last_date_by_act[aid]
+            item["current_streak"] = _compute_current_streak(set(comp_dates), anchor)
+            item["longest_streak"] = _compute_longest_streak(comp_dates)
+            item["total_completed"] = len(comp_dates)
+        else:
+            item["current_streak"] = 0
+            item["longest_streak"] = 0
+            item["total_completed"] = 0
+
+        today_val = today_map.get(aid, 0.0)
         target_val = float(item["target_value"])
-        item.update(streaks)
         item["today_value"] = today_val
         item["today_progress"] = min(1.0, round(today_val / target_val, 3))
         result.append(item)

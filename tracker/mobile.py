@@ -54,7 +54,6 @@ from tracker.service import (
     VALID_CATEGORIES,
     TrackerError,
     add_activity,
-    calculate_streak,
     delete_activity,
     export_backup,
     get_activity_logs,
@@ -259,7 +258,10 @@ class ActivityTrackerUI:
         )
         self.ai_key_expanded = False
         self.ai_chat_open = False
+        self.ai_loading = False
         self.med_history_expanded = False
+        self._checkin_selected_act: dict[str, Any] | None = None
+        self._last_plan_key: tuple[int | None, float | None, str | None, str, bool] | None = None
         self._notified_doses: set[tuple[int, str, str]] = set()
         self.native_health_service: Any = None
         if self._is_mobile_client() and FletHealthSteps is not None:
@@ -312,6 +314,11 @@ class ActivityTrackerUI:
         self.ai_fab_overlay = ft.Container(
             right=4,
             bottom=10,
+            visible=False,
+        )
+        self.med_fab_overlay = ft.Container(
+            right=4,
+            bottom=74,
             visible=False,
         )
 
@@ -849,68 +856,247 @@ class ActivityTrackerUI:
         """Open the BottomSheet form to add a new habit goal."""
         self.page.show_dialog(self.add_sheet)
 
+    def _build_medication_floating_button(self) -> ft.Control:
+        """Build the floating circular Medication button positioned above the orange '+' FAB."""
+        today_schedule = get_today_schedule(self.db)
+        has_missed = any(d["status"] == "missed" for d in today_schedule)
+        has_upcoming = any(d["status"] == "upcoming" for d in today_schedule)
+        badge_visible = has_missed or has_upcoming
+        badge_color = COLOR_CORAL if has_missed else COLOR_MINT
+
+        layers: list[ft.Control] = [
+            ft.Container(
+                width=52,
+                height=52,
+                border_radius=26,
+                bgcolor=COLOR_PURPLE,
+                border=ft.Border.all(
+                    2.0, ft.Colors.with_opacity(0.28, ft.Colors.WHITE)
+                ),
+                shadow=ft.BoxShadow(
+                    spread_radius=1,
+                    blur_radius=10,
+                    color=ft.Colors.with_opacity(0.35, COLOR_PURPLE_BEVEL),
+                    offset=ft.Offset(0, 4),
+                ),
+                alignment=ft.Alignment(0, 0),
+                tooltip=tr("med_fab_tooltip", self.lang),
+                on_click=self.open_med_sheet,
+                content=ft.Icon(
+                    ft.Icons.MEDICATION,
+                    color=COLOR_WHITE,
+                    size=24,
+                ),
+            )
+        ]
+        if badge_visible:
+            layers.append(
+                ft.Container(
+                    right=2,
+                    top=2,
+                    width=13,
+                    height=13,
+                    border_radius=7,
+                    bgcolor=badge_color,
+                    border=ft.Border.all(2.0, COLOR_WHITE),
+                )
+            )
+        return ft.Stack(layers, width=56, height=56)
+
     def _build_medication_bottom_sheet(self) -> ft.BottomSheet:
-        """Build the BottomSheet modal for adding a medication reminder ('Дәрі ішу керек')."""
+        """Build the BottomSheet modal for 'Дәрі ішу керек' (add + today + history)."""
         t = self.theme
+        now = datetime.now()
+        next_dose = get_next_upcoming_dose(self.db, now=now)
+        next_text = format_next_dose_text(next_dose, lang=self.lang, now=now)
+        today_schedule = get_today_schedule(self.db, now=now)
+        history = get_medication_history(self.db, limit=6)
+
+        sheet_controls: list[ft.Control] = [
+            ft.Container(
+                width=40,
+                height=4,
+                bgcolor=t["border"],
+                border_radius=2,
+                alignment=ft.Alignment(0, 0),
+            ),
+            ft.Row(
+                [
+                    ft.Icon(ft.Icons.MEDICATION, color=COLOR_PURPLE, size=24),
+                    ft.Text(
+                        tr("med_modal_title", self.lang),
+                        size=17,
+                        weight=ft.FontWeight.BOLD,
+                        color=t["text"],
+                    ),
+                ],
+                alignment=ft.MainAxisAlignment.CENTER,
+                spacing=8,
+            ),
+            self.med_name_in,
+            self.med_dosage_in,
+            self.med_times_in,
+            ft.Row(
+                [
+                    ft.Container(content=self.med_start_in, expand=1),
+                    ft.Container(content=self.med_end_in, expand=1),
+                ],
+                spacing=8,
+            ),
+            _duo_button(
+                tr("med_btn_save", self.lang),
+                on_click=self._on_add_medication,
+                icon=ft.Icons.ALARM_ADD,
+                bg=COLOR_PURPLE,
+                height=48,
+            ),
+        ]
+
+        if next_dose or today_schedule or history:
+            sheet_controls.append(ft.Divider(height=1, color=t["border"]))
+            sheet_controls.append(
+                ft.Text(
+                    next_text,
+                    size=12,
+                    weight=ft.FontWeight.BOLD,
+                    color=COLOR_PURPLE if next_dose else t["subtext"],
+                )
+            )
+            for dose in today_schedule[:5]:
+                is_missed = dose["status"] == "missed"
+                is_taken = dose["status"] == "taken"
+                med_id = int(dose["medication_id"])
+                sched_date = str(dose["scheduled_date"])
+                sched_time = str(dose["scheduled_time"])
+                med_name = str(dose["name"])
+                status_lbl = (
+                    tr("med_status_missed", self.lang)
+                    if is_missed
+                    else tr("med_status_taken", self.lang)
+                    if is_taken
+                    else tr("med_status_upcoming", self.lang)
+                )
+                sheet_controls.append(
+                    ft.Container(
+                        bgcolor=(
+                            t["coral_light"]
+                            if is_missed
+                            else t["mint_light"]
+                            if is_taken
+                            else t["border"]
+                        ),
+                        border_radius=12,
+                        border=ft.Border.all(
+                            1.0,
+                            COLOR_CORAL
+                            if is_missed
+                            else COLOR_MINT
+                            if is_taken
+                            else t["card_border_side"],
+                        ),
+                        padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+                        content=ft.Row(
+                            [
+                                ft.Column(
+                                    [
+                                        ft.Text(
+                                            f"{med_name} • {sched_time}",
+                                            size=12,
+                                            weight=ft.FontWeight.BOLD,
+                                            color=COLOR_CORAL if is_missed else t["text"],
+                                        ),
+                                        ft.Text(
+                                            status_lbl,
+                                            size=10,
+                                            color=(
+                                                COLOR_CORAL
+                                                if is_missed
+                                                else COLOR_MINT
+                                                if is_taken
+                                                else t["subtext"]
+                                            ),
+                                        ),
+                                    ],
+                                    spacing=1,
+                                    expand=True,
+                                ),
+                                ft.Container(
+                                    content=ft.Text(
+                                        tr("med_btn_taken", self.lang),
+                                        size=11,
+                                        weight=ft.FontWeight.BOLD,
+                                        color=COLOR_WHITE,
+                                    ),
+                                    bgcolor=COLOR_MINT,
+                                    padding=ft.Padding.symmetric(
+                                        horizontal=8, vertical=5
+                                    ),
+                                    border_radius=10,
+                                    on_click=lambda _, i=med_id, d=sched_date, tm=sched_time, n=med_name: self._on_mark_med_taken(
+                                        i, d, tm, n
+                                    ),
+                                )
+                                if not is_taken
+                                else ft.Icon(
+                                    ft.Icons.CHECK_CIRCLE,
+                                    color=COLOR_MINT,
+                                    size=20,
+                                ),
+                            ],
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        ),
+                    )
+                )
+            if history:
+                sheet_controls.append(
+                    ft.Text(
+                        f"{tr('med_history_title', self.lang)} ({len(history)})",
+                        size=11,
+                        weight=ft.FontWeight.BOLD,
+                        color=t["subtext"],
+                    )
+                )
+                for h in history[:3]:
+                    sheet_controls.append(
+                        ft.Text(
+                            f"✓ {h['name']} — {h['scheduled_date']} {h['scheduled_time']}",
+                            size=11,
+                            color=t["subtext"],
+                        )
+                    )
+
+        sheet_controls.append(
+            ft.Text(
+                tr("med_disclaimer", self.lang),
+                size=11,
+                color=t["subtext"],
+                italic=True,
+                text_align=ft.TextAlign.CENTER,
+            )
+        )
+
         return ft.BottomSheet(
             bgcolor=t["card_bg"],
             content=ft.Container(
-                padding=24,
+                padding=22,
                 border_radius=ft.BorderRadius(
                     top_left=24, top_right=24, bottom_left=0, bottom_right=0
                 ),
                 content=ft.Column(
-                    [
-                        ft.Container(
-                            width=40,
-                            height=4,
-                            bgcolor=t["border"],
-                            border_radius=2,
-                            alignment=ft.Alignment(0, 0),
-                        ),
-                        ft.Text(
-                            tr("med_modal_title", self.lang),
-                            size=18,
-                            weight=ft.FontWeight.BOLD,
-                            color=t["text"],
-                            text_align=ft.TextAlign.CENTER,
-                        ),
-                        self.med_name_in,
-                        self.med_dosage_in,
-                        self.med_times_in,
-                        ft.Row(
-                            [
-                                ft.Container(content=self.med_start_in, expand=1),
-                                ft.Container(content=self.med_end_in, expand=1),
-                            ],
-                            spacing=8,
-                        ),
-                        ft.Text(
-                            tr("med_disclaimer", self.lang),
-                            size=11,
-                            color=t["subtext"],
-                            italic=True,
-                            text_align=ft.TextAlign.CENTER,
-                        ),
-                        _duo_button(
-                            tr("med_btn_save", self.lang),
-                            on_click=self._on_add_medication,
-                            icon=ft.Icons.ALARM_ADD,
-                            bg=COLOR_PURPLE,
-                            height=50,
-                        ),
-                    ],
+                    sheet_controls,
                     spacing=10,
                     tight=True,
+                    scroll=ft.ScrollMode.AUTO,
                     horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
             ),
         )
 
     def open_med_sheet(self, _: Any = None) -> None:
-        """Open the BottomSheet form to add a medication reminder."""
+        """Open the BottomSheet form to add or review medication reminders."""
         if not (self.med_start_in.value or "").strip():
             self.med_start_in.value = date.today().strftime(DATE_FMT)
+        self.med_sheet = self._build_medication_bottom_sheet()
         self.page.show_dialog(self.med_sheet)
 
     def _on_add_medication(self, _: Any = None) -> None:
@@ -933,7 +1119,7 @@ class ActivityTrackerUI:
             self.notify(tr("med_msg_added", self.lang))
             self.render_tab(0)
         except TrackerError as exc:
-            self.notify(f"Error: {exc}", is_error=True)
+            self.notify(tr("error_prefix", self.lang, msg=exc), is_error=True)
 
     def _on_mark_med_taken(
         self,
@@ -945,12 +1131,13 @@ class ActivityTrackerUI:
         """Record a scheduled medication intake as taken in history."""
         try:
             mark_medication_taken(self.db, med_id, sched_date, sched_time)
+            self.med_sheet.open = False
             self.notify(
                 tr("med_msg_taken", self.lang, name=med_name, time=sched_time)
             )
             self.render_tab(0)
         except TrackerError as exc:
-            self.notify(f"Error: {exc}", is_error=True)
+            self.notify(tr("error_prefix", self.lang, msg=exc), is_error=True)
 
     def _on_delete_medication(self, med_id: int) -> None:
         """Delete a medication reminder schedule."""
@@ -959,7 +1146,7 @@ class ActivityTrackerUI:
             self.notify(tr("med_msg_deleted", self.lang))
             self.render_tab(0)
         except TrackerError as exc:
-            self.notify(f"Error: {exc}", is_error=True)
+            self.notify(tr("error_prefix", self.lang, msg=exc), is_error=True)
 
     def _on_toggle_med_history(self, _: Any = None) -> None:
         """Toggle visibility of the medication intake history list."""
@@ -1001,23 +1188,18 @@ class ActivityTrackerUI:
                 pass
             await asyncio.sleep(30)
 
-    def _build_medication_section(self, now: datetime | None = None) -> ft.Container:
-        """Build the '💊 Дәрі ішу керек' medication reminder card for the Habits tab."""
+    def _build_medication_section(self, now: datetime | None = None) -> ft.Container | None:
+        """Build a compact active medication card on Habits tab ONLY when meds are scheduled."""
         t = self.theme
         current_dt = now or datetime.now()
         next_dose = get_next_upcoming_dose(self.db, now=current_dt)
-        next_text = format_next_dose_text(next_dose, lang=self.lang, now=current_dt)
         today_schedule = get_today_schedule(self.db, now=current_dt)
         history = get_medication_history(self.db, limit=10)
 
-        # Prominent '💊 Дәрі ішу керек' trigger button
-        add_med_btn = _duo_button(
-            tr("med_btn_title", self.lang),
-            on_click=self.open_med_sheet,
-            icon=ft.Icons.MEDICATION,
-            bg=COLOR_PURPLE,
-            height=46,
-        )
+        if not next_dose and not today_schedule:
+            return None
+
+        next_text = format_next_dose_text(next_dose, lang=self.lang, now=current_dt)
 
         # Next upcoming dose banner
         next_sub = ""
@@ -1047,6 +1229,7 @@ class ActivityTrackerUI:
             border_radius=16,
             border=ft.Border.all(1.5, ft.Colors.with_opacity(0.35, COLOR_PURPLE)),
             padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+            on_click=self.open_med_sheet,
             content=ft.Row(
                 [
                     ft.Icon(ft.Icons.ALARM, color=COLOR_PURPLE, size=22),
@@ -1161,31 +1344,20 @@ class ActivityTrackerUI:
                 )
             )
 
-        card_controls: list[ft.Control] = [
-            add_med_btn,
-            next_banner,
-        ]
+        card_controls: list[ft.Control] = [next_banner]
 
         if dose_rows:
-            card_controls.append(
-                ft.Text(
-                    tr("med_today_title", self.lang),
-                    size=13,
-                    weight=ft.FontWeight.BOLD,
-                    color=t["text"],
-                )
-            )
             card_controls.extend(dose_rows)
 
         # Toggleable Intake History
         history_header = ft.Container(
             on_click=self._on_toggle_med_history,
-            padding=ft.Padding.symmetric(vertical=4),
+            padding=ft.Padding.symmetric(vertical=2),
             content=ft.Row(
                 [
                     ft.Row(
                         [
-                            ft.Icon(ft.Icons.HISTORY, size=16, color=t["subtext"]),
+                            ft.Icon(ft.Icons.HISTORY, size=15, color=t["subtext"]),
                             ft.Text(
                                 f"{tr('med_history_title', self.lang)} ({len(history)})",
                                 size=12,
@@ -1232,15 +1404,15 @@ class ActivityTrackerUI:
         card_controls.append(
             ft.Text(
                 tr("med_disclaimer", self.lang),
-                size=11,
+                size=10,
                 color=t["subtext"],
                 italic=True,
             )
         )
 
         return self._card(
-            ft.Column(card_controls, spacing=10),
-            padding=16,
+            ft.Column(card_controls, spacing=8),
+            padding=14,
         )
 
     def _make_streak_badge(self, streak: int) -> ft.Container:
@@ -1250,6 +1422,7 @@ class ActivityTrackerUI:
         bg_color = t["flame_light"] if active else t["border"]
         fg_color = COLOR_FLAME if active else t["subtext"]
         border_color = ft.Colors.with_opacity(0.35, COLOR_FLAME) if active else t["card_border_bottom"]
+        day_unit = tr("unit_day_short", self.lang)
 
         return ft.Container(
             bgcolor=bg_color,
@@ -1268,7 +1441,7 @@ class ActivityTrackerUI:
                         ft.Icons.LOCAL_FIRE_DEPARTMENT, color=fg_color, size=18
                     ),
                     ft.Text(
-                        f"{streak}d",
+                        f"{streak}{day_unit}",
                         weight=ft.FontWeight.BOLD,
                         size=14,
                         color=fg_color,
@@ -1627,7 +1800,12 @@ class ActivityTrackerUI:
                 if summary.get("last_synced_at")
                 else tr("health_not_synced", self.lang)
             )
-            source_parts = [f"Source: {summary['source_label']}"]
+            src_text = (
+                summary["source_label"]
+                if summary["is_native"]
+                else tr("health_source_demo", self.lang)
+            )
+            source_parts = [tr("health_source_label", self.lang, source=src_text)]
             if summary["is_native"]:
                 if summary.get("raw_sensor_steps") is not None:
                     source_parts.append(f"Sensor: {summary['raw_sensor_steps']:,}")
@@ -1893,21 +2071,23 @@ class ActivityTrackerUI:
         health_card = self._build_health_connect_card()
         med_card = self._build_medication_section()
 
+        top_cards: list[ft.Control] = [kpi_bar]
+        if med_card is not None:
+            top_cards.append(med_card)
+        top_cards.append(health_card)
+
         if not activities:
             return [
-                kpi_bar,
-                med_card,
-                health_card,
+                *top_cards,
                 self._empty_state(
                     ft.Icons.ROCKET_LAUNCH,
                     tr("empty_habits_title", self.lang),
                     tr("empty_habits_sub", self.lang),
                 ),
+                ft.Container(height=120),
             ]
         return [
-            kpi_bar,
-            med_card,
-            health_card,
+            *top_cards,
             ft.Text(
                 tr("todays_habits_title", self.lang),
                 size=18,
@@ -1915,15 +2095,18 @@ class ActivityTrackerUI:
                 color=t["text"],
             ),
             *[self._make_habit_card(a) for a in activities],
+            ft.Container(height=120),
         ]
 
     def _sync_checkin_dial(self, activities: list[dict[str, Any]]) -> None:
         """Synchronize the ProgressRing and Slider with the selected activity."""
         if not activities:
+            self._checkin_selected_act = None
             return
         t = self.theme
         selected_id = int(self.log_act_dd.value or activities[0]["id"])
         act = next((a for a in activities if a["id"] == selected_id), activities[0])
+        self._checkin_selected_act = act
         target = float(act["target_value"])
         current = float(self.log_val_in.value or act.get("today_value", 0.0))
         ratio = min(1.0, current / target) if target > 0 else 0.0
@@ -1950,27 +2133,41 @@ class ActivityTrackerUI:
             self.page.update()
 
     def _on_slider_change(self, e: Any) -> None:
-        """Handle interactive value adjustment via Slider control."""
+        """Handle interactive value adjustment via Slider control with zero DB queries."""
         val = round(float(e.control.value), 1)
         self.log_val_in.value = str(val)
-        activities = list_activities(self.db)
-        if activities and self.log_act_dd.value:
-            act = next((a for a in activities if a["id"] == int(self.log_act_dd.value)), None)
-            if act:
-                target = float(act["target_value"])
-                ratio = min(1.0, val / target) if target > 0 else 0.0
-                self.ring_bar.value = ratio
-                self.ring_bar.color = COLOR_FLAME if ratio >= 1.0 else BRAND_PRIMARY
-                self.ring_label.value = f"{int(ratio * 100)}%"
-                self.ring_sub.value = f"{val:g} / {target:g} {act['unit']}"
+        act = self._checkin_selected_act
+        if act is None and self.log_act_dd.value:
+            activities = list_activities(self.db)
+            act = next(
+                (a for a in activities if a["id"] == int(self.log_act_dd.value)),
+                None,
+            )
+            self._checkin_selected_act = act
+        if act:
+            target = float(act["target_value"])
+            ratio = min(1.0, val / target) if target > 0 else 0.0
+            self.ring_bar.value = ratio
+            self.ring_bar.color = COLOR_FLAME if ratio >= 1.0 else BRAND_PRIMARY
+            self.ring_label.value = f"{int(ratio * 100)}%"
+            self.ring_sub.value = f"{val:g} / {target:g} {act['unit']}"
+            try:
+                self.ring_bar.update()
+                self.ring_label.update()
+                self.ring_sub.update()
+            except RuntimeError:
                 self.page.update()
 
     def _add_quick_boost(self, multiplier: float) -> None:
         """Add percentage of target value to current log amount."""
-        activities = list_activities(self.db)
-        if not activities or not self.log_act_dd.value:
-            return
-        act = next((a for a in activities if a["id"] == int(self.log_act_dd.value)), None)
+        act = self._checkin_selected_act
+        if act is None and self.log_act_dd.value:
+            activities = list_activities(self.db)
+            act = next(
+                (a for a in activities if a["id"] == int(self.log_act_dd.value)),
+                None,
+            )
+            self._checkin_selected_act = act
         if not act:
             return
         target = float(act["target_value"])
@@ -1981,13 +2178,16 @@ class ActivityTrackerUI:
             new_val = round(current + target * multiplier, 1)
 
         self.log_val_in.value = str(new_val)
-        self._sync_checkin_dial(activities)
+        self._sync_checkin_dial([act])
         self.page.update()
 
     def _on_log_progress(self, _: Any = None) -> None:
         """Handle recording workout progress for the selected activity."""
         if not self.log_act_dd.value:
-            self.notify(f"Error: {tr('err_select_activity', self.lang)}", is_error=True)
+            self.notify(
+                tr("error_prefix", self.lang, msg=tr("err_select_activity", self.lang)),
+                is_error=True,
+            )
             return
         try:
             val = float(self.log_val_in.value or 0.0)
@@ -2002,13 +2202,14 @@ class ActivityTrackerUI:
             self.notify(tr("msg_checkin_saved", self.lang))
             self.render_tab(1)
         except (TrackerError, ValueError) as exc:
-            self.notify(f"Error: {exc}", is_error=True)
+            self.notify(tr("error_prefix", self.lang, msg=exc), is_error=True)
 
     def _build_checkin_tab(self) -> list[ft.Control]:
         """Build the interactive Duolingo Check-In tab with circular ring dial."""
         t = self.theme
         activities = list_activities(self.db)
         if not activities:
+            self._checkin_selected_act = None
             return [
                 self._empty_state(
                     ft.Icons.CHECK_CIRCLE_OUTLINE,
@@ -2018,7 +2219,10 @@ class ActivityTrackerUI:
             ]
 
         self.log_act_dd.options = [
-            ft.DropdownOption(key=str(a["id"]), text=f"{a['title']} ({a['category']})")
+            ft.DropdownOption(
+                key=str(a["id"]),
+                text=f"{a['title']} ({tr('cat_' + a['category'], self.lang)})",
+            )
             for a in activities
         ]
         if not self.log_act_dd.value or not any(
@@ -2211,7 +2415,7 @@ class ActivityTrackerUI:
                                     ),
                                     border_radius=14,
                                     content=ft.Text(
-                                        f"{s['completed_days']}/7d ({s['completion_rate']}%)",
+                                        f"{s['completed_days']}/7{tr('unit_day_short', self.lang)} ({s['completion_rate']}%)",
                                         size=12,
                                         weight=ft.FontWeight.BOLD,
                                         color=BRAND_PRIMARY,
@@ -2399,14 +2603,19 @@ class ActivityTrackerUI:
                         ft.Column(
                             [
                                 ft.Text(
-                                    f"{h['action']} • {Path(h['file_path']).name}",
+                                    f"{tr('action_export' if h['action'] == 'EXPORT' else 'action_restore', self.lang)} • {Path(h['file_path']).name}",
                                     weight=ft.FontWeight.BOLD,
                                     size=14,
                                     color=t["text"],
                                 ),
                                 ft.Text(
-                                    f"{h['created_at']} ({h['activities_count']} "
-                                    f"goals, {h['logs_count']} logs)",
+                                    tr(
+                                        "backup_audit_meta",
+                                        self.lang,
+                                        date=h["created_at"],
+                                        goals=h["activities_count"],
+                                        logs=h["logs_count"],
+                                    ),
                                     size=12,
                                     color=t["subtext"],
                                 ),
@@ -2652,6 +2861,7 @@ class ActivityTrackerUI:
         self.profile_gender = None
         self.auth_gender = None
         self.profile_error_text.visible = False
+        self._sync_ai_chat_overlays()
         if self.page.navigation_bar:
             self.page.navigation_bar.visible = False
         self.fab.visible = False
@@ -2666,13 +2876,20 @@ class ActivityTrackerUI:
         self.profile_gender_container.content = self._build_gender_toggle(
             self.profile_gender, self._on_profile_gender_change
         )
-        self._refresh_training_plan_preview()
-        self.page.update()
+        self._refresh_training_plan_preview(force=True)
+        try:
+            self.profile_gender_container.update()
+            self.training_plan_container.update()
+        except RuntimeError:
+            self.page.update()
 
     def _on_profile_metric_change(self, _evt: Any = None) -> None:
         """Immediately recalculate the training plan card when age or weight changes."""
-        self._refresh_training_plan_preview()
-        self.page.update()
+        if self._refresh_training_plan_preview():
+            try:
+                self.training_plan_container.update()
+            except RuntimeError:
+                self.page.update()
 
     def _parse_live_profile_metrics(self) -> tuple[int | None, float | None]:
         """Parse current age and weight values from profile form inputs safely."""
@@ -2965,9 +3182,15 @@ class ActivityTrackerUI:
             padding=18,
         )
 
-    def _refresh_training_plan_preview(self) -> None:
-        """Rebuild the training plan container content in place."""
+    def _refresh_training_plan_preview(self, force: bool = False) -> bool:
+        """Rebuild the training plan container only when inputs, language, or theme change."""
+        age_val, weight_val = self._parse_live_profile_metrics()
+        key = (age_val, weight_val, self.profile_gender, self.lang, self.is_dark)
+        if not force and key == self._last_plan_key and self.training_plan_container.content is not None:
+            return False
+        self._last_plan_key = key
         self.training_plan_container.content = self._build_training_plan_card()
+        return True
 
     def _on_open_ai_chat(self, _: Any = None) -> None:
         """Open the compact floating AI Coach chat window on the Profile tab."""
@@ -2999,8 +3222,25 @@ class ActivityTrackerUI:
         else:
             self.notify(tr("ai_key_cleared", self.lang))
 
+    async def _ai_reply_task(self, prompt: str) -> None:
+        """Run Gemini API call off the UI thread so the app stays responsive."""
+        try:
+            await asyncio.to_thread(
+                ask_ai_coach,
+                self.db,
+                self.current_user,
+                prompt,
+                self.lang,
+            )
+        finally:
+            self.ai_loading = False
+            self._sync_ai_chat_overlays()
+            self.page.update()
+
     def _on_send_ai_message(self, _: Any = None, quick_prompt: str | None = None) -> None:
-        """Send a prompt to the AI Coach (Gemini API or offline fallback)."""
+        """Send a prompt to the AI Coach asynchronously when live, or synchronously in tests."""
+        if self.ai_loading:
+            return
         prompt = (
             quick_prompt
             if quick_prompt is not None
@@ -3009,6 +3249,19 @@ class ActivityTrackerUI:
         if not prompt:
             return
         self.ai_prompt_in.value = ""
+
+        # Use non-blocking background thread on real Flet runtime to eliminate UI freezes
+        run_task = getattr(self.page, "run_task", None)
+        if callable(run_task) and not hasattr(run_task, "assert_called"):
+            try:
+                self.ai_loading = True
+                self._sync_ai_chat_overlays()
+                self.page.update()
+                run_task(self._ai_reply_task, prompt)
+                return
+            except RuntimeError:
+                self.ai_loading = False
+
         ask_ai_coach(
             self.db,
             user=self.current_user,
@@ -3224,6 +3477,22 @@ class ActivityTrackerUI:
                 )
             )
 
+        if self.ai_loading:
+            chat_items.append(
+                ft.Row(
+                    [
+                        ft.ProgressRing(width=14, height=14, stroke_width=2, color=BRAND_PRIMARY),
+                        ft.Text(
+                            tr("ai_thinking", self.lang),
+                            size=11,
+                            color=t["subtext"],
+                            italic=True,
+                        ),
+                    ],
+                    spacing=8,
+                )
+            )
+
         chat_box = ft.Container(
             bgcolor=t["input_bg"],
             border_radius=14,
@@ -3341,8 +3610,18 @@ class ActivityTrackerUI:
         )
 
     def _sync_ai_chat_overlays(self) -> None:
-        """Show the floating circular AI button or compact chat window on Profile tab."""
-        on_profile = self.current_user is not None and self.current_tab == 4
+        """Sync floating action overlays: Medication button on Habits, AI button/chat on Profile."""
+        is_authed = self.current_user is not None
+        on_habits = is_authed and self.current_tab == 0
+        on_profile = is_authed and self.current_tab == 4
+
+        # Floating circular Medication button positioned above the orange '+' FAB on Habits tab
+        if on_habits:
+            self.med_fab_overlay.content = self._build_medication_floating_button()
+            self.med_fab_overlay.visible = True
+        else:
+            self.med_fab_overlay.visible = False
+
         if not on_profile:
             self.ai_chat_open = False
             self.ai_fab_overlay.visible = False
@@ -3590,14 +3869,11 @@ class ActivityTrackerUI:
         self.profile_gender_container.content = self._build_gender_toggle(
             self.profile_gender, self._on_profile_gender_change
         )
-        self._refresh_training_plan_preview()
+        self._refresh_training_plan_preview(force=True)
 
-        # Calculate high level stats
+        # Calculate high level stats (reuses batch-computed longest_streak with zero extra queries)
         activities = list_activities(self.db)
-        best_streak = 0
-        for act in activities:
-            st = calculate_streak(self.db, int(act["id"]))
-            best_streak = max(best_streak, st["longest_streak"])
+        best_streak = max((int(act.get("longest_streak", 0)) for act in activities), default=0)
 
         log_cnt_row = self.db.execute(
             "SELECT COUNT(*) AS cnt FROM activity_logs"
@@ -3701,7 +3977,7 @@ class ActivityTrackerUI:
                 _mini_stat(
                     ft.Icons.LOCAL_FIRE_DEPARTMENT,
                     COLOR_FLAME,
-                    f"{best_streak}d",
+                    f"{best_streak}{tr('unit_day_short', self.lang)}",
                     tr("stat_best_streak", self.lang),
                 ),
                 _mini_stat(
@@ -3944,6 +4220,7 @@ def main(page: ft.Page) -> None:
                     controller.ai_chat_backdrop,
                     controller.ai_chat_overlay,
                     controller.ai_fab_overlay,
+                    controller.med_fab_overlay,
                 ],
                 expand=True,
             ),

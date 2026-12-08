@@ -107,6 +107,10 @@ CREATE TABLE IF NOT EXISTS medication_logs (
     taken_at TEXT NOT NULL,
     UNIQUE(medication_id, scheduled_date, scheduled_time)
 );
+
+CREATE INDEX IF NOT EXISTS idx_activity_logs_date ON activity_logs(log_date);
+CREATE INDEX IF NOT EXISTS idx_activity_logs_act_date ON activity_logs(activity_id, log_date);
+CREATE INDEX IF NOT EXISTS idx_medication_logs_sched ON medication_logs(scheduled_date, medication_id);
 """
 
 
@@ -122,10 +126,14 @@ def _migrate_schema(db: sqlite3.Connection) -> None:
 
 
 def connect(path: str | Path = ":memory:") -> sqlite3.Connection:
-    """Open SQLite connection, enable foreign keys, and initialize schema."""
+    """Open SQLite connection, enable foreign keys, tune pragmas, and initialize schema."""
     db = sqlite3.connect(str(path), check_same_thread=False)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys = ON")
+    if str(path) != ":memory:":
+        db.execute("PRAGMA journal_mode = WAL")
+    db.execute("PRAGMA synchronous = NORMAL")
+    db.execute("PRAGMA temp_store = MEMORY")
     db.executescript(SCHEMA)
     _migrate_schema(db)
     return db
