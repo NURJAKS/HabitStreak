@@ -28,8 +28,9 @@ def seed_database(db_path: str = DEFAULT_DB_NAME) -> None:
             password="streak2026",
             full_name="Alex Johnson",
             age=22,
-            weight=73.5,
+            weight=72.5,
             height=178.0,
+            gender="male",
             personal_goals="Run 10km weekly, maintain a 30-day streak, and drink 2.5L water daily.",
         )
         set_active_session(db, int(user["id"]))

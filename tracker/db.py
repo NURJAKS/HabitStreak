@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS users (
     age INTEGER DEFAULT NULL,
     weight REAL DEFAULT NULL,
     height REAL DEFAULT NULL,
+    gender TEXT DEFAULT NULL,
     personal_goals TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
@@ -72,7 +73,52 @@ CREATE TABLE IF NOT EXISTS pedometer_sensor_state (
     today_sensor_steps INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS ai_coach_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    api_key TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    content TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'offline',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS medications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    dosage_note TEXT NOT NULL DEFAULT '',
+    intake_times TEXT NOT NULL,
+    start_date TEXT NOT NULL,
+    end_date TEXT DEFAULT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS medication_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    medication_id INTEGER NOT NULL REFERENCES medications(id) ON DELETE CASCADE,
+    scheduled_date TEXT NOT NULL,
+    scheduled_time TEXT NOT NULL,
+    taken_at TEXT NOT NULL,
+    UNIQUE(medication_id, scheduled_date, scheduled_time)
+);
 """
+
+
+def _migrate_schema(db: sqlite3.Connection) -> None:
+    """Apply backwards-compatible schema migrations for existing SQLite files."""
+    cols = {
+        row["name"]
+        for row in db.execute("PRAGMA table_info(users)").fetchall()
+    }
+    if "gender" not in cols:
+        db.execute("ALTER TABLE users ADD COLUMN gender TEXT DEFAULT NULL")
+        db.commit()
 
 
 def connect(path: str | Path = ":memory:") -> sqlite3.Connection:
@@ -81,4 +127,5 @@ def connect(path: str | Path = ":memory:") -> sqlite3.Connection:
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys = ON")
     db.executescript(SCHEMA)
+    _migrate_schema(db)
     return db

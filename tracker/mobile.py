@@ -6,9 +6,10 @@ custom athletic color identity (Kinetic Indigo & Radiant Flame), and tactile 3D 
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sqlite3
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,13 @@ try:
 except ImportError:  # pragma: no cover - optional when running without extension installed
     FletHealthSteps = None  # type: ignore[assignment,misc]
 
+from tracker.ai_coach import (
+    ask_ai_coach,
+    clear_chat_history,
+    get_ai_api_key,
+    get_chat_history,
+    save_ai_api_key,
+)
 from tracker.auth import (
     calculate_bmi,
     ensure_guest_user,
@@ -31,6 +39,16 @@ from tracker.auth import (
 from tracker.db import DEFAULT_DB_NAME, connect
 from tracker.health_connect import HealthConnectManager
 from tracker.i18n import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES, tr
+from tracker.medications import (
+    add_medication,
+    delete_medication,
+    format_next_dose_text,
+    get_due_notifications,
+    get_medication_history,
+    get_next_upcoming_dose,
+    get_today_schedule,
+    mark_medication_taken,
+)
 from tracker.service import (
     DATE_FMT,
     VALID_CATEGORIES,
@@ -45,6 +63,14 @@ from tracker.service import (
     list_activities,
     log_progress,
     restore_backup,
+    sync_profile_habit_goals,
+)
+from tracker.training_plan import (
+    build_training_plan,
+    calculate_daily_steps,
+    calculate_water_norm,
+    format_liters,
+    normalize_gender,
 )
 
 MOBILE_WIDTH = 430
@@ -225,6 +251,16 @@ class ActivityTrackerUI:
         self.last_error = False
         self.current_user: dict[str, Any] | None = get_active_user(self.db)
         self.auth_mode = "login"
+        self.auth_gender: str | None = None
+        self.profile_gender: str | None = (
+            normalize_gender(self.current_user.get("gender"))
+            if self.current_user
+            else None
+        )
+        self.ai_key_expanded = False
+        self.ai_chat_open = False
+        self.med_history_expanded = False
+        self._notified_doses: set[tuple[int, str, str]] = set()
         self.native_health_service: Any = None
         if self._is_mobile_client() and FletHealthSteps is not None:
             try:
@@ -257,9 +293,31 @@ class ActivityTrackerUI:
             expand=True, scroll=ft.ScrollMode.AUTO, spacing=14
         )
         self.header_container = ft.Container()
+        self.training_plan_container = ft.Container()
+        self.profile_gender_container = ft.Container()
+        self.ai_chat_backdrop = ft.Container(
+            left=0,
+            right=0,
+            top=0,
+            bottom=0,
+            bgcolor=ft.Colors.with_opacity(0.24, ft.Colors.BLACK),
+            visible=False,
+            on_click=self._on_close_ai_chat,
+        )
+        self.ai_chat_overlay = ft.Container(
+            right=4,
+            bottom=8,
+            visible=False,
+        )
+        self.ai_fab_overlay = ft.Container(
+            right=4,
+            bottom=10,
+            visible=False,
+        )
 
         self._init_inputs()
         self.add_sheet = self._build_add_bottom_sheet()
+        self.med_sheet = self._build_medication_bottom_sheet()
         self.fab = ft.FloatingActionButton(
             icon=ft.Icons.ADD,
             bgcolor=COLOR_FLAME,
@@ -422,6 +480,13 @@ class ActivityTrackerUI:
             border=rounded,
             visible=False,
         )
+        self.auth_error_text = ft.Text(
+            "",
+            size=12,
+            weight=ft.FontWeight.BOLD,
+            color=COLOR_CORAL,
+            visible=False,
+        )
 
         # Profile Tab Inputs
         self.profile_name_in = ft.TextField(
@@ -432,14 +497,23 @@ class ActivityTrackerUI:
         self.profile_age_in = ft.TextField(
             label=tr("profile_field_age", self.lang),
             border=rounded,
+            on_change=self._on_profile_metric_change,
         )
         self.profile_weight_in = ft.TextField(
             label=tr("profile_field_weight", self.lang),
             border=rounded,
+            on_change=self._on_profile_metric_change,
         )
         self.profile_height_in = ft.TextField(
             label=tr("profile_field_height", self.lang),
             border=rounded,
+        )
+        self.profile_error_text = ft.Text(
+            "",
+            size=12,
+            weight=ft.FontWeight.BOLD,
+            color=COLOR_CORAL,
+            visible=False,
         )
         self.profile_goals_in = ft.TextField(
             label=tr("profile_field_goals", self.lang),
@@ -447,6 +521,48 @@ class ActivityTrackerUI:
             multiline=True,
             min_lines=2,
             max_lines=4,
+            border=rounded,
+        )
+
+        # AI Coach Inputs (Profile Tab)
+        self.ai_key_in = ft.TextField(
+            label=tr("ai_api_key_label", self.lang),
+            hint_text=tr("ai_api_key_hint", self.lang),
+            value=get_ai_api_key(self.db),
+            password=True,
+            can_reveal_password=True,
+            border=rounded,
+        )
+        self.ai_prompt_in = ft.TextField(
+            hint_text=tr("ai_input_hint", self.lang),
+            border=rounded,
+            expand=True,
+            on_submit=self._on_send_ai_message,
+        )
+
+        # Medication Reminder Inputs ('Дәрі ішу керек' BottomSheet)
+        self.med_name_in = ft.TextField(
+            label=tr("med_field_name", self.lang),
+            border=rounded,
+        )
+        self.med_dosage_in = ft.TextField(
+            label=tr("med_field_dosage", self.lang),
+            border=rounded,
+        )
+        self.med_times_in = ft.TextField(
+            label=tr("med_field_times", self.lang),
+            hint_text=tr("med_field_times_hint", self.lang),
+            value="09:00, 21:00",
+            border=rounded,
+        )
+        self.med_start_in = ft.TextField(
+            label=tr("med_field_start", self.lang),
+            value=date.today().strftime(DATE_FMT),
+            border=rounded,
+        )
+        self.med_end_in = ft.TextField(
+            label=tr("med_field_end", self.lang),
+            value="",
             border=rounded,
         )
 
@@ -478,6 +594,17 @@ class ActivityTrackerUI:
         self.profile_goals_in.label = tr("profile_field_goals", self.lang)
         self.profile_goals_in.hint_text = tr("profile_goals_hint", self.lang)
 
+        self.ai_key_in.label = tr("ai_api_key_label", self.lang)
+        self.ai_key_in.hint_text = tr("ai_api_key_hint", self.lang)
+        self.ai_prompt_in.hint_text = tr("ai_input_hint", self.lang)
+
+        self.med_name_in.label = tr("med_field_name", self.lang)
+        self.med_dosage_in.label = tr("med_field_dosage", self.lang)
+        self.med_times_in.label = tr("med_field_times", self.lang)
+        self.med_times_in.hint_text = tr("med_field_times_hint", self.lang)
+        self.med_start_in.label = tr("med_field_start", self.lang)
+        self.med_end_in.label = tr("med_field_end", self.lang)
+
         self.ring_bar.bgcolor = t["grey_bar"]
         self.ring_label.color = t["text"]
         self.ring_sub.color = t["subtext"]
@@ -485,6 +612,7 @@ class ActivityTrackerUI:
 
         self.fab.tooltip = tr("fab_tooltip", self.lang)
         self.add_sheet = self._build_add_bottom_sheet()
+        self.med_sheet = self._build_medication_bottom_sheet()
         self._update_header()
 
         if self.page.navigation_bar:
@@ -720,6 +848,400 @@ class ActivityTrackerUI:
     def open_add_sheet(self, _: Any = None) -> None:
         """Open the BottomSheet form to add a new habit goal."""
         self.page.show_dialog(self.add_sheet)
+
+    def _build_medication_bottom_sheet(self) -> ft.BottomSheet:
+        """Build the BottomSheet modal for adding a medication reminder ('Дәрі ішу керек')."""
+        t = self.theme
+        return ft.BottomSheet(
+            bgcolor=t["card_bg"],
+            content=ft.Container(
+                padding=24,
+                border_radius=ft.BorderRadius(
+                    top_left=24, top_right=24, bottom_left=0, bottom_right=0
+                ),
+                content=ft.Column(
+                    [
+                        ft.Container(
+                            width=40,
+                            height=4,
+                            bgcolor=t["border"],
+                            border_radius=2,
+                            alignment=ft.Alignment(0, 0),
+                        ),
+                        ft.Text(
+                            tr("med_modal_title", self.lang),
+                            size=18,
+                            weight=ft.FontWeight.BOLD,
+                            color=t["text"],
+                            text_align=ft.TextAlign.CENTER,
+                        ),
+                        self.med_name_in,
+                        self.med_dosage_in,
+                        self.med_times_in,
+                        ft.Row(
+                            [
+                                ft.Container(content=self.med_start_in, expand=1),
+                                ft.Container(content=self.med_end_in, expand=1),
+                            ],
+                            spacing=8,
+                        ),
+                        ft.Text(
+                            tr("med_disclaimer", self.lang),
+                            size=11,
+                            color=t["subtext"],
+                            italic=True,
+                            text_align=ft.TextAlign.CENTER,
+                        ),
+                        _duo_button(
+                            tr("med_btn_save", self.lang),
+                            on_click=self._on_add_medication,
+                            icon=ft.Icons.ALARM_ADD,
+                            bg=COLOR_PURPLE,
+                            height=50,
+                        ),
+                    ],
+                    spacing=10,
+                    tight=True,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            ),
+        )
+
+    def open_med_sheet(self, _: Any = None) -> None:
+        """Open the BottomSheet form to add a medication reminder."""
+        if not (self.med_start_in.value or "").strip():
+            self.med_start_in.value = date.today().strftime(DATE_FMT)
+        self.page.show_dialog(self.med_sheet)
+
+    def _on_add_medication(self, _: Any = None) -> None:
+        """Validate and save a new medication reminder to local SQLite."""
+        try:
+            add_medication(
+                self.db,
+                name=self.med_name_in.value or "",
+                dosage_note=self.med_dosage_in.value or "",
+                intake_times=self.med_times_in.value or "",
+                start_date=self.med_start_in.value or date.today().strftime(DATE_FMT),
+                end_date=(self.med_end_in.value or "").strip() or None,
+            )
+            self.med_name_in.value = ""
+            self.med_dosage_in.value = ""
+            self.med_times_in.value = "09:00, 21:00"
+            self.med_start_in.value = date.today().strftime(DATE_FMT)
+            self.med_end_in.value = ""
+            self.med_sheet.open = False
+            self.notify(tr("med_msg_added", self.lang))
+            self.render_tab(0)
+        except TrackerError as exc:
+            self.notify(f"Error: {exc}", is_error=True)
+
+    def _on_mark_med_taken(
+        self,
+        med_id: int,
+        sched_date: str,
+        sched_time: str,
+        med_name: str,
+    ) -> None:
+        """Record a scheduled medication intake as taken in history."""
+        try:
+            mark_medication_taken(self.db, med_id, sched_date, sched_time)
+            self.notify(
+                tr("med_msg_taken", self.lang, name=med_name, time=sched_time)
+            )
+            self.render_tab(0)
+        except TrackerError as exc:
+            self.notify(f"Error: {exc}", is_error=True)
+
+    def _on_delete_medication(self, med_id: int) -> None:
+        """Delete a medication reminder schedule."""
+        try:
+            delete_medication(self.db, med_id)
+            self.notify(tr("med_msg_deleted", self.lang))
+            self.render_tab(0)
+        except TrackerError as exc:
+            self.notify(f"Error: {exc}", is_error=True)
+
+    def _on_toggle_med_history(self, _: Any = None) -> None:
+        """Toggle visibility of the medication intake history list."""
+        self.med_history_expanded = not self.med_history_expanded
+        self.render_tab(0)
+
+    def check_due_medication_alerts(self, now: datetime | None = None) -> list[dict[str, Any]]:
+        """Check for medication doses due right now and fire an alert notification."""
+        due = get_due_notifications(self.db, now=now)
+        triggered: list[dict[str, Any]] = []
+        for dose in due:
+            key = (
+                int(dose["medication_id"]),
+                str(dose["scheduled_date"]),
+                str(dose["scheduled_time"]),
+            )
+            if key not in self._notified_doses:
+                self._notified_doses.add(key)
+                triggered.append(dose)
+                self.notify(
+                    tr(
+                        "med_due_alert",
+                        self.lang,
+                        name=dose["name"],
+                        time=dose["scheduled_time"],
+                    )
+                )
+        return triggered
+
+    async def _medication_reminder_loop(self) -> None:
+        """Background loop checking scheduled medication times every 30 seconds."""
+        while True:
+            try:
+                if self.current_user is not None:
+                    triggered = self.check_due_medication_alerts()
+                    if triggered and self.current_tab == 0:
+                        self.render_tab(0)
+            except (TrackerError, sqlite3.Error, RuntimeError):
+                pass
+            await asyncio.sleep(30)
+
+    def _build_medication_section(self, now: datetime | None = None) -> ft.Container:
+        """Build the '💊 Дәрі ішу керек' medication reminder card for the Habits tab."""
+        t = self.theme
+        current_dt = now or datetime.now()
+        next_dose = get_next_upcoming_dose(self.db, now=current_dt)
+        next_text = format_next_dose_text(next_dose, lang=self.lang, now=current_dt)
+        today_schedule = get_today_schedule(self.db, now=current_dt)
+        history = get_medication_history(self.db, limit=10)
+
+        # Prominent '💊 Дәрі ішу керек' trigger button
+        add_med_btn = _duo_button(
+            tr("med_btn_title", self.lang),
+            on_click=self.open_med_sheet,
+            icon=ft.Icons.MEDICATION,
+            bg=COLOR_PURPLE,
+            height=46,
+        )
+
+        # Next upcoming dose banner
+        next_sub = ""
+        if next_dose:
+            note_part = (
+                f" • {next_dose['dosage_note']}"
+                if next_dose.get("dosage_note")
+                else ""
+            )
+            next_sub = f"{next_dose['name']}{note_part}"
+
+        next_banner_controls: list[ft.Control] = [
+            ft.Text(
+                next_text,
+                size=13,
+                weight=ft.FontWeight.BOLD,
+                color=COLOR_PURPLE if next_dose else t["subtext"],
+            )
+        ]
+        if next_sub:
+            next_banner_controls.append(
+                ft.Text(next_sub, size=12, color=t["text"])
+            )
+
+        next_banner = ft.Container(
+            bgcolor=t["purple_light"],
+            border_radius=16,
+            border=ft.Border.all(1.5, ft.Colors.with_opacity(0.35, COLOR_PURPLE)),
+            padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+            content=ft.Row(
+                [
+                    ft.Icon(ft.Icons.ALARM, color=COLOR_PURPLE, size=22),
+                    ft.Column(next_banner_controls, spacing=2, expand=True),
+                ],
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+
+        # Today's doses list
+        dose_rows: list[ft.Control] = []
+        for dose in today_schedule:
+            status = dose["status"]
+            is_missed = status == "missed"
+            is_taken = status == "taken"
+
+            if is_missed:
+                row_bg = t["coral_light"]
+                row_border = COLOR_CORAL
+                status_color = COLOR_CORAL
+                status_label = tr("med_status_missed", self.lang)
+            elif is_taken:
+                row_bg = t["mint_light"]
+                row_border = COLOR_MINT
+                status_color = COLOR_MINT
+                status_label = tr("med_status_taken", self.lang)
+            else:
+                row_bg = t["border"]
+                row_border = t["card_border_side"]
+                status_color = BRAND_PRIMARY
+                status_label = tr("med_status_upcoming", self.lang)
+
+            med_id = int(dose["medication_id"])
+            sched_date = str(dose["scheduled_date"])
+            sched_time = str(dose["scheduled_time"])
+            med_name = str(dose["name"])
+
+            subtitle_parts = [sched_time]
+            if dose.get("dosage_note"):
+                subtitle_parts.append(str(dose["dosage_note"]))
+            subtitle_parts.append(status_label)
+
+            right_controls: list[ft.Control] = []
+            if not is_taken:
+                right_controls.append(
+                    ft.Container(
+                        content=ft.Text(
+                            tr("med_btn_taken", self.lang),
+                            size=12,
+                            weight=ft.FontWeight.BOLD,
+                            color=COLOR_WHITE,
+                        ),
+                        bgcolor=COLOR_MINT,
+                        padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+                        border_radius=12,
+                        on_click=lambda _, i=med_id, d=sched_date, tm=sched_time, n=med_name: self._on_mark_med_taken(
+                            i, d, tm, n
+                        ),
+                    )
+                )
+            else:
+                right_controls.append(
+                    ft.Icon(ft.Icons.CHECK_CIRCLE, color=COLOR_MINT, size=22)
+                )
+
+            right_controls.append(
+                ft.IconButton(
+                    icon=ft.Icons.DELETE_OUTLINE,
+                    icon_color=COLOR_CORAL if is_missed else t["subtext"],
+                    icon_size=18,
+                    tooltip=tr("med_delete_tooltip", self.lang),
+                    on_click=lambda _, i=med_id: self._on_delete_medication(i),
+                )
+            )
+
+            dose_rows.append(
+                ft.Container(
+                    bgcolor=row_bg,
+                    border_radius=14,
+                    border=ft.Border.all(1.5, row_border),
+                    padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+                    content=ft.Row(
+                        [
+                            ft.Column(
+                                [
+                                    ft.Text(
+                                        med_name,
+                                        size=14,
+                                        weight=ft.FontWeight.BOLD,
+                                        color=COLOR_CORAL if is_missed else t["text"],
+                                    ),
+                                    ft.Text(
+                                        " • ".join(subtitle_parts),
+                                        size=11,
+                                        weight=ft.FontWeight.BOLD if is_missed else ft.FontWeight.NORMAL,
+                                        color=status_color if (is_missed or is_taken) else t["subtext"],
+                                    ),
+                                ],
+                                spacing=2,
+                                expand=True,
+                            ),
+                            ft.Row(
+                                right_controls,
+                                spacing=4,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            ),
+                        ],
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                )
+            )
+
+        card_controls: list[ft.Control] = [
+            add_med_btn,
+            next_banner,
+        ]
+
+        if dose_rows:
+            card_controls.append(
+                ft.Text(
+                    tr("med_today_title", self.lang),
+                    size=13,
+                    weight=ft.FontWeight.BOLD,
+                    color=t["text"],
+                )
+            )
+            card_controls.extend(dose_rows)
+
+        # Toggleable Intake History
+        history_header = ft.Container(
+            on_click=self._on_toggle_med_history,
+            padding=ft.Padding.symmetric(vertical=4),
+            content=ft.Row(
+                [
+                    ft.Row(
+                        [
+                            ft.Icon(ft.Icons.HISTORY, size=16, color=t["subtext"]),
+                            ft.Text(
+                                f"{tr('med_history_title', self.lang)} ({len(history)})",
+                                size=12,
+                                weight=ft.FontWeight.BOLD,
+                                color=t["subtext"],
+                            ),
+                        ],
+                        spacing=6,
+                    ),
+                    ft.Icon(
+                        ft.Icons.EXPAND_LESS
+                        if self.med_history_expanded
+                        else ft.Icons.EXPAND_MORE,
+                        size=18,
+                        color=t["subtext"],
+                    ),
+                ],
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+            ),
+        )
+        card_controls.append(history_header)
+
+        if self.med_history_expanded:
+            if history:
+                for h in history[:6]:
+                    note_txt = f" ({h['dosage_note']})" if h.get("dosage_note") else ""
+                    card_controls.append(
+                        ft.Text(
+                            f"✓ {h['name']}{note_txt} — {h['scheduled_date']} {h['scheduled_time']}",
+                            size=11,
+                            color=t["subtext"],
+                        )
+                    )
+            else:
+                card_controls.append(
+                    ft.Text(
+                        tr("med_empty_history", self.lang),
+                        size=11,
+                        color=t["subtext"],
+                        italic=True,
+                    )
+                )
+
+        card_controls.append(
+            ft.Text(
+                tr("med_disclaimer", self.lang),
+                size=11,
+                color=t["subtext"],
+                italic=True,
+            )
+        )
+
+        return self._card(
+            ft.Column(card_controls, spacing=10),
+            padding=16,
+        )
 
     def _make_streak_badge(self, streak: int) -> ft.Container:
         """Build a radiant flame streak badge when active, or theme muted pill when 0."""
@@ -1369,10 +1891,12 @@ class ActivityTrackerUI:
 
         kpi_bar = ft.Row([streak_kpi_card, done_kpi_card], spacing=10)
         health_card = self._build_health_connect_card()
+        med_card = self._build_medication_section()
 
         if not activities:
             return [
                 kpi_bar,
+                med_card,
                 health_card,
                 self._empty_state(
                     ft.Icons.ROCKET_LAUNCH,
@@ -1382,6 +1906,7 @@ class ActivityTrackerUI:
             ]
         return [
             kpi_bar,
+            med_card,
             health_card,
             ft.Text(
                 tr("todays_habits_title", self.lang),
@@ -1953,9 +2478,87 @@ class ActivityTrackerUI:
             ),
         ]
 
+    def _build_gender_toggle(
+        self,
+        selected: str | None,
+        on_select: Any,
+    ) -> ft.Container:
+        """Build a tactile Male / Female gender toggle control."""
+        t = self.theme
+
+        def _pill(value: str, label: str, icon: Any) -> ft.Container:
+            active = selected == value
+            return ft.Container(
+                expand=True,
+                bgcolor=BRAND_PRIMARY if active else t["border"],
+                border_radius=14,
+                border=ft.Border.all(
+                    1.5,
+                    BRAND_PRIMARY if active else t["card_border_side"],
+                ),
+                shadow=ft.BoxShadow(
+                    spread_radius=0,
+                    blur_radius=0,
+                    color=BRAND_PRIMARY_BEVEL if active else t["card_border_bottom"],
+                    offset=ft.Offset(0, 2.5),
+                ),
+                padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+                on_click=lambda _, v=value: on_select(v),
+                content=ft.Row(
+                    [
+                        ft.Icon(
+                            icon,
+                            size=18,
+                            color=COLOR_WHITE if active else t["subtext"],
+                        ),
+                        ft.Text(
+                            label,
+                            size=13,
+                            weight=ft.FontWeight.BOLD,
+                            color=COLOR_WHITE if active else t["text"],
+                        ),
+                    ],
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    spacing=6,
+                ),
+            )
+
+        return ft.Container(
+            content=ft.Column(
+                [
+                    ft.Text(
+                        tr("gender_label", self.lang),
+                        size=12,
+                        weight=ft.FontWeight.BOLD,
+                        color=t["subtext"],
+                    ),
+                    ft.Row(
+                        [
+                            _pill("male", tr("gender_male", self.lang), ft.Icons.MALE),
+                            _pill(
+                                "female",
+                                tr("gender_female", self.lang),
+                                ft.Icons.FEMALE,
+                            ),
+                        ],
+                        spacing=10,
+                    ),
+                ],
+                spacing=6,
+            )
+        )
+
+    def _on_select_auth_gender(self, gender: str) -> None:
+        """Update selected gender on the registration screen."""
+        self.auth_gender = gender
+        self.auth_error_text.visible = False
+        self.body_container.controls = self._build_auth_view()
+        self.page.update()
+
     def _on_switch_auth_mode(self, mode: str) -> None:
         self.auth_mode = mode
         self.auth_name_in.visible = mode == "register"
+        self.auth_error_text.visible = False
         self.body_container.controls = self._build_auth_view()
         self.page.update()
 
@@ -1967,7 +2570,9 @@ class ActivityTrackerUI:
                 self.auth_pass_in.value or "",
             )
             self.current_user = user
+            self.profile_gender = normalize_gender(user.get("gender"))
             self.auth_pass_in.value = ""
+            self.auth_error_text.visible = False
             if self.page.navigation_bar:
                 self.page.navigation_bar.visible = True
             self.notify(
@@ -1982,15 +2587,25 @@ class ActivityTrackerUI:
             self.notify(tr("err_invalid_credentials", self.lang), is_error=True)
 
     def _on_register(self, _evt: Any = None) -> None:
+        if self.auth_gender not in ("male", "female"):
+            msg = tr("err_select_gender", self.lang)
+            self.auth_error_text.value = msg
+            self.auth_error_text.visible = True
+            self.notify(msg, is_error=True)
+            return
         try:
             user = register_user(
                 self.db,
                 username=self.auth_user_in.value or "",
                 password=self.auth_pass_in.value or "",
                 full_name=self.auth_name_in.value or "",
+                gender=self.auth_gender,
             )
             self.current_user = user
+            self.profile_gender = normalize_gender(user.get("gender"))
             self.auth_pass_in.value = ""
+            self.auth_gender = None
+            self.auth_error_text.visible = False
             if self.page.navigation_bar:
                 self.page.navigation_bar.visible = True
             self.notify(
@@ -2012,11 +2627,14 @@ class ActivityTrackerUI:
                 ),
             }
             msg = err_map.get(str(exc), str(exc))
+            self.auth_error_text.value = msg
+            self.auth_error_text.visible = True
             self.notify(msg, is_error=True)
 
     def _on_guest_login(self, _evt: Any = None) -> None:
         user = ensure_guest_user(self.db)
         self.current_user = user
+        self.profile_gender = normalize_gender(user.get("gender"))
         if self.page.navigation_bar:
             self.page.navigation_bar.visible = True
         self.notify(
@@ -2031,6 +2649,9 @@ class ActivityTrackerUI:
     def _on_logout(self, _evt: Any = None) -> None:
         logout_user(self.db)
         self.current_user = None
+        self.profile_gender = None
+        self.auth_gender = None
+        self.profile_error_text.visible = False
         if self.page.navigation_bar:
             self.page.navigation_bar.visible = False
         self.fab.visible = False
@@ -2038,16 +2659,759 @@ class ActivityTrackerUI:
         self.body_container.controls = self._build_auth_view()
         self.page.update()
 
+    def _on_profile_gender_change(self, gender: str) -> None:
+        """Update profile gender and immediately recalculate the training plan card."""
+        self.profile_gender = gender
+        self.profile_error_text.visible = False
+        self.profile_gender_container.content = self._build_gender_toggle(
+            self.profile_gender, self._on_profile_gender_change
+        )
+        self._refresh_training_plan_preview()
+        self.page.update()
+
+    def _on_profile_metric_change(self, _evt: Any = None) -> None:
+        """Immediately recalculate the training plan card when age or weight changes."""
+        self._refresh_training_plan_preview()
+        self.page.update()
+
+    def _parse_live_profile_metrics(self) -> tuple[int | None, float | None]:
+        """Parse current age and weight values from profile form inputs safely."""
+        raw_age = (self.profile_age_in.value or "").strip()
+        raw_weight = (self.profile_weight_in.value or "").strip().replace(",", ".")
+        age_val: int | None = None
+        weight_val: float | None = None
+        if raw_age:
+            try:
+                parsed_age = int(raw_age)
+                if 18 <= parsed_age <= 120:
+                    age_val = parsed_age
+            except ValueError:
+                pass
+        if raw_weight:
+            try:
+                parsed_w = float(raw_weight)
+                if 30.0 <= parsed_w <= 300.0:
+                    weight_val = parsed_w
+            except ValueError:
+                pass
+        return age_val, weight_val
+
+    def _build_training_plan_card(self) -> ft.Container:
+        """Build the localized 'My Training Plan' card for the Profile tab."""
+        t = self.theme
+        age_val, weight_val = self._parse_live_profile_metrics()
+
+        if age_val is None or weight_val is None:
+            return self._card(
+                ft.Column(
+                    [
+                        ft.Row(
+                            [
+                                ft.Icon(
+                                    ft.Icons.FITNESS_CENTER,
+                                    color=BRAND_PRIMARY,
+                                    size=22,
+                                ),
+                                ft.Text(
+                                    tr("plan_title", self.lang),
+                                    size=17,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=t["text"],
+                                ),
+                            ],
+                            spacing=8,
+                        ),
+                        ft.Text(
+                            tr("plan_fill_hint", self.lang),
+                            size=12,
+                            color=t["subtext"],
+                            italic=True,
+                        ),
+                    ],
+                    spacing=8,
+                ),
+                padding=18,
+            )
+
+        plan = build_training_plan(
+            age=age_val,
+            weight=weight_val,
+            gender=self.profile_gender,
+            lang=self.lang,
+        )
+
+        def _metric_tile(
+            icon: Any, color: str, bg_key: str, label: str, value: str
+        ) -> ft.Container:
+            return ft.Container(
+                expand=True,
+                bgcolor=t[bg_key],
+                border_radius=16,
+                border=ft.Border.all(1.5, ft.Colors.with_opacity(0.35, color)),
+                padding=12,
+                content=ft.Column(
+                    [
+                        ft.Row(
+                            [
+                                ft.Icon(icon, size=18, color=color),
+                                ft.Text(
+                                    label,
+                                    size=11,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=t["subtext"],
+                                ),
+                            ],
+                            spacing=6,
+                        ),
+                        ft.Text(
+                            value,
+                            size=14,
+                            weight=ft.FontWeight.BOLD,
+                            color=t["text"],
+                        ),
+                    ],
+                    spacing=4,
+                ),
+            )
+
+        grid_row_1 = ft.Row(
+            [
+                _metric_tile(
+                    ft.Icons.DIRECTIONS_RUN,
+                    COLOR_SKY,
+                    "sky_light",
+                    tr("plan_cardio", self.lang),
+                    plan["cardio_weekly"],
+                ),
+                _metric_tile(
+                    ft.Icons.FITNESS_CENTER,
+                    COLOR_CORAL,
+                    "coral_light",
+                    tr("plan_strength", self.lang),
+                    plan["strength_days"],
+                ),
+            ],
+            spacing=8,
+        )
+        grid_row_2 = ft.Row(
+            [
+                _metric_tile(
+                    ft.Icons.DIRECTIONS_WALK,
+                    BRAND_PRIMARY,
+                    "primary_light",
+                    tr("plan_steps", self.lang),
+                    f"{plan['daily_steps']:,}",
+                ),
+                _metric_tile(
+                    ft.Icons.WATER_DROP,
+                    COLOR_CYAN,
+                    "cyan_light",
+                    tr("plan_water", self.lang),
+                    f"{plan['water_display']} {tr('unit_liters', self.lang)}",
+                ),
+            ],
+            spacing=8,
+        )
+
+        zone_color_map = {
+            "sky": COLOR_SKY,
+            "mint": COLOR_MINT,
+            "amber": COLOR_AMBER,
+            "flame": COLOR_FLAME,
+        }
+        hr_rows = [
+            ft.Row(
+                [
+                    ft.Container(
+                        width=8,
+                        height=8,
+                        border_radius=4,
+                        bgcolor=zone_color_map.get(z["color_key"], BRAND_PRIMARY),
+                    ),
+                    ft.Text(
+                        f"{z['name']} ({z['pct']})",
+                        size=12,
+                        color=t["text"],
+                        expand=True,
+                    ),
+                    ft.Text(
+                        z["bpm_range"],
+                        size=12,
+                        weight=ft.FontWeight.BOLD,
+                        color=zone_color_map.get(z["color_key"], BRAND_PRIMARY),
+                    ),
+                ],
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            )
+            for z in plan["hr_zones"]
+        ]
+
+        sched_color_map = {
+            "strength": (COLOR_CORAL, "coral_light"),
+            "cardio": (COLOR_SKY, "sky_light"),
+            "flexibility": (COLOR_PURPLE, "purple_light"),
+            "recovery": (COLOR_MINT, "mint_light"),
+        }
+        sched_rows = []
+        for item in plan["schedule"]:
+            fg_col, bg_key = sched_color_map.get(
+                item["type"], (BRAND_PRIMARY, "primary_light")
+            )
+            sched_rows.append(
+                ft.Container(
+                    bgcolor=t["border"],
+                    border_radius=12,
+                    padding=ft.Padding.symmetric(horizontal=10, vertical=7),
+                    content=ft.Row(
+                        [
+                            ft.Container(
+                                bgcolor=t[bg_key],
+                                border_radius=8,
+                                padding=ft.Padding.symmetric(horizontal=8, vertical=4),
+                                width=42,
+                                alignment=ft.Alignment(0, 0),
+                                content=ft.Text(
+                                    item["day"],
+                                    size=11,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=fg_col,
+                                ),
+                            ),
+                            ft.Text(
+                                item["activity"],
+                                size=12,
+                                color=t["text"],
+                                expand=True,
+                            ),
+                            ft.Text(
+                                item["duration"],
+                                size=11,
+                                weight=ft.FontWeight.BOLD,
+                                color=t["subtext"],
+                            ),
+                        ],
+                        spacing=8,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                )
+            )
+
+        return self._card(
+            ft.Column(
+                [
+                    ft.Row(
+                        [
+                            ft.Icon(
+                                ft.Icons.AUTO_GRAPH,
+                                color=BRAND_PRIMARY,
+                                size=24,
+                            ),
+                            ft.Text(
+                                tr("plan_title", self.lang),
+                                size=17,
+                                weight=ft.FontWeight.BOLD,
+                                color=t["text"],
+                                expand=True,
+                            ),
+                            ft.Container(
+                                bgcolor=t["primary_light"],
+                                padding=ft.Padding.symmetric(
+                                    horizontal=10, vertical=4
+                                ),
+                                border_radius=12,
+                                content=ft.Text(
+                                    plan["age_group_label"],
+                                    size=11,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=BRAND_PRIMARY,
+                                ),
+                            ),
+                        ],
+                        spacing=8,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    ft.Text(
+                        plan["focus_note"],
+                        size=12,
+                        color=t["subtext"],
+                    ),
+                    grid_row_1,
+                    grid_row_2,
+                    ft.Divider(height=1, color=t["border"]),
+                    ft.Text(
+                        tr(
+                            "plan_hr_zones",
+                            self.lang,
+                            max_hr=plan["max_hr"],
+                            unit=plan["bpm_unit"],
+                        ),
+                        size=13,
+                        weight=ft.FontWeight.BOLD,
+                        color=t["text"],
+                    ),
+                    *hr_rows,
+                    ft.Divider(height=1, color=t["border"]),
+                    ft.Text(
+                        tr("plan_schedule_title", self.lang),
+                        size=13,
+                        weight=ft.FontWeight.BOLD,
+                        color=t["text"],
+                    ),
+                    *sched_rows,
+                ],
+                spacing=10,
+            ),
+            padding=18,
+        )
+
+    def _refresh_training_plan_preview(self) -> None:
+        """Rebuild the training plan container content in place."""
+        self.training_plan_container.content = self._build_training_plan_card()
+
+    def _on_open_ai_chat(self, _: Any = None) -> None:
+        """Open the compact floating AI Coach chat window on the Profile tab."""
+        self.ai_chat_open = True
+        self._sync_ai_chat_overlays()
+        self.page.update()
+
+    def _on_close_ai_chat(self, _: Any = None) -> None:
+        """Minimize the floating AI Coach chat window back to its circular icon."""
+        self.ai_chat_open = False
+        self.ai_key_expanded = False
+        self._sync_ai_chat_overlays()
+        self.page.update()
+
+    def _on_toggle_ai_key_panel(self, _: Any = None) -> None:
+        """Show or hide the local Gemini API key configuration box inside the chat popup."""
+        self.ai_key_expanded = not self.ai_key_expanded
+        self._sync_ai_chat_overlays()
+        self.page.update()
+
+    def _on_save_ai_key(self, _: Any = None) -> None:
+        """Persist Gemini API key strictly locally in SQLite."""
+        raw_key = (self.ai_key_in.value or "").strip()
+        save_ai_api_key(self.db, raw_key)
+        self.ai_key_expanded = False
+        self._sync_ai_chat_overlays()
+        if raw_key:
+            self.notify(tr("ai_key_saved", self.lang))
+        else:
+            self.notify(tr("ai_key_cleared", self.lang))
+
+    def _on_send_ai_message(self, _: Any = None, quick_prompt: str | None = None) -> None:
+        """Send a prompt to the AI Coach (Gemini API or offline fallback)."""
+        prompt = (
+            quick_prompt
+            if quick_prompt is not None
+            else (self.ai_prompt_in.value or "").strip()
+        )
+        if not prompt:
+            return
+        self.ai_prompt_in.value = ""
+        ask_ai_coach(
+            self.db,
+            user=self.current_user,
+            user_message=prompt,
+            lang=self.lang,
+        )
+        self._sync_ai_chat_overlays()
+        self.page.update()
+
+    def _on_clear_ai_chat(self, _: Any = None) -> None:
+        """Clear local AI coach chat history."""
+        clear_chat_history(self.db)
+        self._sync_ai_chat_overlays()
+        self.page.update()
+
+    def _build_ai_floating_button(self) -> ft.Control:
+        """Build the floating circular AI Coach icon button in the bottom-right corner."""
+        has_key = bool(get_ai_api_key(self.db))
+        dot_color = COLOR_MINT if has_key else COLOR_AMBER
+        return ft.Stack(
+            [
+                ft.Container(
+                    width=58,
+                    height=58,
+                    border_radius=29,
+                    bgcolor=BRAND_PRIMARY,
+                    border=ft.Border.all(
+                        2.0, ft.Colors.with_opacity(0.28, ft.Colors.WHITE)
+                    ),
+                    shadow=ft.BoxShadow(
+                        spread_radius=1,
+                        blur_radius=12,
+                        color=ft.Colors.with_opacity(0.35, BRAND_PRIMARY_BEVEL),
+                        offset=ft.Offset(0, 4),
+                    ),
+                    alignment=ft.Alignment(0, 0),
+                    tooltip=tr("ai_card_title", self.lang),
+                    on_click=self._on_open_ai_chat,
+                    content=ft.Icon(
+                        ft.Icons.SMART_TOY,
+                        color=COLOR_WHITE,
+                        size=28,
+                    ),
+                ),
+                ft.Container(
+                    right=2,
+                    top=2,
+                    width=14,
+                    height=14,
+                    border_radius=7,
+                    bgcolor=dot_color,
+                    border=ft.Border.all(2.0, COLOR_WHITE),
+                ),
+            ],
+            width=60,
+            height=60,
+        )
+
+    def _build_ai_coach_card(self) -> ft.Container:
+        """Build the compact floating AI Coach chat window for the Profile tab."""
+        t = self.theme
+        has_key = bool(get_ai_api_key(self.db))
+        messages = get_chat_history(self.db, limit=16)
+
+        mode_badge = ft.Container(
+            bgcolor=ft.Colors.with_opacity(0.22, ft.Colors.BLACK),
+            padding=ft.Padding.symmetric(horizontal=7, vertical=3),
+            border_radius=10,
+            content=ft.Row(
+                [
+                    ft.Container(
+                        width=7,
+                        height=7,
+                        border_radius=4,
+                        bgcolor=COLOR_MINT if has_key else COLOR_AMBER,
+                    ),
+                    ft.Text(
+                        tr(
+                            "ai_badge_online" if has_key else "ai_badge_offline",
+                            self.lang,
+                        ),
+                        size=10,
+                        weight=ft.FontWeight.BOLD,
+                        color=COLOR_WHITE,
+                    ),
+                ],
+                spacing=4,
+                tight=True,
+            ),
+        )
+
+        popup_header = ft.Container(
+            bgcolor=BRAND_PRIMARY,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+            border_radius=ft.BorderRadius(
+                top_left=20, top_right=20, bottom_left=0, bottom_right=0
+            ),
+            content=ft.Row(
+                [
+                    ft.Icon(ft.Icons.SMART_TOY, color=COLOR_WHITE, size=20),
+                    ft.Column(
+                        [
+                            ft.Text(
+                                tr("ai_card_title", self.lang),
+                                size=14,
+                                weight=ft.FontWeight.BOLD,
+                                color=COLOR_WHITE,
+                            ),
+                            mode_badge,
+                        ],
+                        spacing=2,
+                        expand=True,
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.KEY,
+                        icon_color=COLOR_WHITE,
+                        icon_size=18,
+                        tooltip=tr("ai_btn_key_settings", self.lang),
+                        on_click=self._on_toggle_ai_key_panel,
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.CLOSE,
+                        icon_color=COLOR_WHITE,
+                        icon_size=18,
+                        on_click=self._on_close_ai_chat,
+                    ),
+                ],
+                spacing=4,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+
+        def _quick_chip(label_key: str) -> ft.Container:
+            label = tr(label_key, self.lang)
+            return ft.Container(
+                bgcolor=t["primary_light"],
+                border_radius=12,
+                border=ft.Border.all(
+                    1.0, ft.Colors.with_opacity(0.35, BRAND_PRIMARY)
+                ),
+                padding=ft.Padding.symmetric(horizontal=8, vertical=4),
+                on_click=lambda _, p=label: self._on_send_ai_message(
+                    quick_prompt=p
+                ),
+                content=ft.Text(
+                    label,
+                    size=10,
+                    weight=ft.FontWeight.BOLD,
+                    color=BRAND_PRIMARY,
+                ),
+            )
+
+        quick_row = ft.Row(
+            [
+                _quick_chip("ai_quick_motivate"),
+                _quick_chip("ai_quick_weekly"),
+                _quick_chip("ai_quick_suggest"),
+            ],
+            wrap=True,
+            spacing=5,
+        )
+
+        chat_items: list[ft.Control] = []
+        if messages:
+            for msg in messages:
+                is_user = msg["role"] == "user"
+                bubble_bg = BRAND_PRIMARY if is_user else t["border"]
+                text_color = COLOR_WHITE if is_user else t["text"]
+                bubble_children: list[ft.Control] = [
+                    ft.Text(msg["content"], size=12, color=text_color)
+                ]
+                if not is_user:
+                    src_label = (
+                        tr("ai_source_gemini", self.lang)
+                        if msg.get("source") == "gemini"
+                        else tr("ai_source_offline", self.lang)
+                    )
+                    bubble_children.append(
+                        ft.Text(
+                            src_label,
+                            size=9,
+                            color=t["subtext"],
+                            italic=True,
+                        )
+                    )
+                chat_items.append(
+                    ft.Row(
+                        [
+                            ft.Container(
+                                bgcolor=bubble_bg,
+                                border_radius=14,
+                                padding=ft.Padding.symmetric(
+                                    horizontal=10, vertical=7
+                                ),
+                                content=ft.Column(bubble_children, spacing=2),
+                                expand=True,
+                            )
+                        ],
+                        alignment=(
+                            ft.MainAxisAlignment.END
+                            if is_user
+                            else ft.MainAxisAlignment.START
+                        ),
+                    )
+                )
+        else:
+            chat_items.append(
+                ft.Text(
+                    tr("ai_empty_chat", self.lang),
+                    size=11,
+                    color=t["subtext"],
+                    italic=True,
+                )
+            )
+
+        chat_box = ft.Container(
+            bgcolor=t["input_bg"],
+            border_radius=14,
+            border=ft.Border.all(1.0, t["border"]),
+            padding=8,
+            expand=True,
+            content=ft.Column(
+                chat_items,
+                spacing=6,
+                scroll=ft.ScrollMode.AUTO,
+                auto_scroll=True,
+            ),
+        )
+
+        input_row = ft.Row(
+            [
+                self.ai_prompt_in,
+                ft.IconButton(
+                    icon=ft.Icons.SEND_ROUNDED,
+                    icon_color=COLOR_WHITE,
+                    icon_size=18,
+                    style=ft.ButtonStyle(
+                        bgcolor=BRAND_PRIMARY,
+                        shape=ft.RoundedRectangleBorder(radius=12),
+                    ),
+                    tooltip=tr("ai_btn_send", self.lang),
+                    on_click=self._on_send_ai_message,
+                ),
+            ],
+            spacing=6,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+        body_controls: list[ft.Control] = []
+        if self.ai_key_expanded:
+            self.ai_key_in.value = get_ai_api_key(self.db)
+            body_controls.append(
+                ft.Container(
+                    bgcolor=t["border"],
+                    border_radius=12,
+                    padding=10,
+                    content=ft.Column(
+                        [
+                            self.ai_key_in,
+                            _duo_button(
+                                tr("ai_btn_save_key", self.lang),
+                                on_click=self._on_save_ai_key,
+                                icon=ft.Icons.SAVE,
+                                bg=COLOR_SKY,
+                                height=38,
+                            ),
+                            ft.Text(
+                                tr("ai_key_privacy", self.lang),
+                                size=10,
+                                color=t["subtext"],
+                            ),
+                        ],
+                        spacing=6,
+                    ),
+                )
+            )
+
+        body_controls.extend([
+            quick_row,
+            chat_box,
+            input_row,
+            ft.Row(
+                [
+                    ft.Text(
+                        tr("ai_disclaimer", self.lang),
+                        size=10,
+                        color=t["subtext"],
+                        italic=True,
+                        expand=True,
+                    ),
+                    ft.TextButton(
+                        content=ft.Text(
+                            tr("ai_btn_clear", self.lang),
+                            size=10,
+                            color=COLOR_CORAL,
+                        ),
+                        on_click=self._on_clear_ai_chat,
+                    )
+                    if messages
+                    else ft.Container(),
+                ],
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        ])
+
+        return ft.Container(
+            width=336,
+            height=450,
+            bgcolor=t["card_bg"],
+            border_radius=22,
+            border=ft.Border.all(1.5, BRAND_PRIMARY),
+            shadow=ft.BoxShadow(
+                spread_radius=2,
+                blur_radius=18,
+                color=ft.Colors.with_opacity(0.28, ft.Colors.BLACK),
+                offset=ft.Offset(0, 6),
+            ),
+            content=ft.Column(
+                [
+                    popup_header,
+                    ft.Container(
+                        padding=12,
+                        expand=True,
+                        content=ft.Column(body_controls, spacing=8, expand=True),
+                    ),
+                ],
+                spacing=0,
+                expand=True,
+            ),
+        )
+
+    def _sync_ai_chat_overlays(self) -> None:
+        """Show the floating circular AI button or compact chat window on Profile tab."""
+        on_profile = self.current_user is not None and self.current_tab == 4
+        if not on_profile:
+            self.ai_chat_open = False
+            self.ai_fab_overlay.visible = False
+            self.ai_chat_overlay.visible = False
+            self.ai_chat_backdrop.visible = False
+            return
+
+        if self.ai_chat_open:
+            self.ai_fab_overlay.visible = False
+            self.ai_chat_backdrop.visible = True
+            self.ai_chat_overlay.content = self._build_ai_coach_card()
+            self.ai_chat_overlay.visible = True
+        else:
+            self.ai_chat_backdrop.visible = False
+            self.ai_chat_overlay.visible = False
+            self.ai_fab_overlay.content = self._build_ai_floating_button()
+            self.ai_fab_overlay.visible = True
+
     def _on_save_profile(self, _evt: Any = None) -> None:
         if not self.current_user:
             return
+        errors: list[str] = []
+
+        raw_age = (self.profile_age_in.value or "").strip()
+        raw_weight = (self.profile_weight_in.value or "").strip().replace(",", ".")
+        raw_height = (self.profile_height_in.value or "").strip().replace(",", ".")
+
+        age_val: int | None = None
+        if not raw_age:
+            errors.append(tr("err_age_min_18", self.lang))
+        else:
+            try:
+                age_val = int(raw_age)
+                if age_val < 18 or age_val > 120:
+                    errors.append(tr("err_age_min_18", self.lang))
+            except ValueError:
+                errors.append(tr("err_age_min_18", self.lang))
+
+        weight_val: float | None = None
+        if not raw_weight:
+            errors.append(tr("err_weight_range_30_300", self.lang))
+        else:
+            try:
+                weight_val = round(float(raw_weight), 1)
+                if weight_val < 30.0 or weight_val > 300.0:
+                    errors.append(tr("err_weight_range_30_300", self.lang))
+            except ValueError:
+                errors.append(tr("err_weight_range_30_300", self.lang))
+
+        if self.profile_gender not in ("male", "female"):
+            errors.append(tr("err_select_gender", self.lang))
+
+        height_val: float | None = None
+        if raw_height:
+            try:
+                height_val = round(float(raw_height), 1)
+                if height_val <= 50.0 or height_val > 260.0:
+                    errors.append(tr("err_height_range", self.lang))
+            except ValueError:
+                errors.append(tr("err_height_range", self.lang))
+
+        if errors:
+            err_msg = " • ".join(errors)
+            self.profile_error_text.value = err_msg
+            self.profile_error_text.visible = True
+            self.notify(err_msg, is_error=True)
+            return
+
         try:
-            raw_age = (self.profile_age_in.value or "").strip()
-            raw_weight = (self.profile_weight_in.value or "").strip()
-            raw_height = (self.profile_height_in.value or "").strip()
-            age_val = int(raw_age) if raw_age else None
-            weight_val = float(raw_weight) if raw_weight else None
-            height_val = float(raw_height) if raw_height else None
             updated = update_profile(
                 self.db,
                 user_id=int(self.current_user["id"]),
@@ -2056,16 +3420,31 @@ class ActivityTrackerUI:
                 weight=weight_val,
                 height=height_val,
                 personal_goals=self.profile_goals_in.value or "",
+                gender=self.profile_gender,
             )
             self.current_user = updated
-            self.notify(tr("profile_msg_saved", self.lang))
+            self.profile_error_text.value = ""
+            self.profile_error_text.visible = False
+
+            water_liters = calculate_water_norm(
+                int(age_val), float(weight_val), self.profile_gender  # type: ignore[arg-type]
+            )
+            daily_steps = calculate_daily_steps(int(age_val))  # type: ignore[arg-type]
+            sync_profile_habit_goals(self.db, water_liters, daily_steps)
+
+            self.notify(
+                tr(
+                    "profile_msg_saved_goals",
+                    self.lang,
+                    water=format_liters(water_liters, self.lang),
+                    steps=daily_steps,
+                )
+            )
             self.render_tab(4)
         except TrackerError as exc:
+            self.profile_error_text.value = str(exc)
+            self.profile_error_text.visible = True
             self.notify(f"Error: {exc}", is_error=True)
-        except ValueError:
-            self.notify(
-                "Error: Invalid numeric value for age, weight, or height", is_error=True
-            )
 
     def _build_auth_view(self) -> list[ft.Control]:
         """Render the Duolingo-styled Login and Registration authentication screen."""
@@ -2120,6 +3499,21 @@ class ActivityTrackerUI:
         )
         main_btn_handler = self._on_login if is_login else self._on_register
 
+        auth_fields: list[ft.Control] = [
+            self.auth_name_in,
+        ]
+        if not is_login:
+            auth_fields.append(
+                self._build_gender_toggle(
+                    self.auth_gender, self._on_select_auth_gender
+                )
+            )
+        auth_fields.extend([
+            self.auth_user_in,
+            self.auth_pass_in,
+            self.auth_error_text,
+        ])
+
         card_content = ft.Column(
             [
                 ft.Container(
@@ -2151,9 +3545,7 @@ class ActivityTrackerUI:
                 ft.Container(height=6),
                 mode_switcher,
                 ft.Container(height=10),
-                self.auth_name_in,
-                self.auth_user_in,
-                self.auth_pass_in,
+                *auth_fields,
                 ft.Container(height=10),
                 _duo_button(
                     main_btn_label,
@@ -2177,11 +3569,11 @@ class ActivityTrackerUI:
         return [self._card(card_content, padding=24)]
 
     def _build_profile_tab(self) -> list[ft.Control]:
-        """Render the user profile tab with metrics, goals, BMI, and logout."""
+        """Render the user profile tab with metrics, training plan, AI coach, BMI, and logout."""
         t = self.theme
         u = self.current_user or {}
 
-        # Sync input fields
+        # Sync input fields from active user
         self.profile_name_in.value = u.get("full_name") or u.get("username") or ""
         self.profile_age_in.value = (
             str(u.get("age")) if u.get("age") is not None else ""
@@ -2193,6 +3585,12 @@ class ActivityTrackerUI:
             str(u.get("height")) if u.get("height") is not None else ""
         )
         self.profile_goals_in.value = u.get("personal_goals") or ""
+        self.profile_gender = normalize_gender(u.get("gender"))
+
+        self.profile_gender_container.content = self._build_gender_toggle(
+            self.profile_gender, self._on_profile_gender_change
+        )
+        self._refresh_training_plan_preview()
 
         # Calculate high level stats
         activities = list_activities(self.db)
@@ -2367,7 +3765,7 @@ class ActivityTrackerUI:
                 italic=True,
             )
 
-        # Form Card: Body Metrics & Goals
+        # Form Card: Body Metrics, Gender & Goals
         metrics_card = self._card(
             ft.Column(
                 [
@@ -2379,6 +3777,7 @@ class ActivityTrackerUI:
                     ),
                     bmi_control,
                     self.profile_name_in,
+                    self.profile_gender_container,
                     ft.Row(
                         [
                             ft.Container(content=self.profile_age_in, expand=1),
@@ -2387,6 +3786,7 @@ class ActivityTrackerUI:
                         ],
                         spacing=8,
                     ),
+                    self.profile_error_text,
                     self.profile_goals_in,
                     ft.Container(height=6),
                     _duo_button(
@@ -2417,8 +3817,10 @@ class ActivityTrackerUI:
             banner_card,
             kpi_row,
             metrics_card,
+            self.training_plan_container,
             health_card,
             logout_btn,
+            ft.Container(height=68),
         ]
 
     def render_tab(self, index: int) -> None:
@@ -2427,6 +3829,7 @@ class ActivityTrackerUI:
             if self.page.navigation_bar:
                 self.page.navigation_bar.visible = False
             self.fab.visible = False
+            self._sync_ai_chat_overlays()
             self.body_container.controls = self._build_auth_view()
             self.page.update()
             return
@@ -2445,6 +3848,7 @@ class ActivityTrackerUI:
         }
         self.fab.visible = index == 0
         self.body_container.controls = builders.get(index, self._build_habits_tab)()
+        self._sync_ai_chat_overlays()
         self.page.update()
 
 
@@ -2530,15 +3934,28 @@ def main(page: ft.Page) -> None:
     )
     page.add(
         ft.SafeArea(
-            content=ft.Column(
-                [controller.header_container, controller.body_container],
+            content=ft.Stack(
+                [
+                    ft.Column(
+                        [controller.header_container, controller.body_container],
+                        expand=True,
+                        spacing=12,
+                    ),
+                    controller.ai_chat_backdrop,
+                    controller.ai_chat_overlay,
+                    controller.ai_fab_overlay,
+                ],
                 expand=True,
-                spacing=12,
             ),
             expand=True,
         )
     )
     controller.render_tab(initial_tab)
+    if callable(getattr(page, "run_task", None)):
+        try:
+            page.run_task(controller._medication_reminder_loop)
+        except RuntimeError:
+            pass
 
 
 if __name__ == "__main__":

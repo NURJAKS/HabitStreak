@@ -472,6 +472,85 @@ def get_or_create_steps_activity(
     return get_activity(db, act_id)
 
 
+def update_activity_target(
+    db: sqlite3.Connection,
+    activity_id: int,
+    target_value: float,
+) -> dict[str, Any]:
+    """Update an activity's daily target and refresh today's completion flag."""
+    try:
+        numeric_target = float(target_value)
+    except (TypeError, ValueError) as exc:
+        raise TrackerError("Target value must be a valid number") from exc
+    if numeric_target <= 0:
+        raise TrackerError("Target value must be greater than zero")
+
+    get_activity(db, activity_id)
+    db.execute(
+        "UPDATE activities SET target_value = ? WHERE id = ?",
+        (numeric_target, activity_id),
+    )
+    today_str = date.today().strftime(DATE_FMT)
+    db.execute(
+        "UPDATE activity_logs "
+        "SET is_completed = CASE WHEN actual_value >= ? THEN 1 ELSE 0 END "
+        "WHERE activity_id = ? AND log_date = ?",
+        (numeric_target, activity_id, today_str),
+    )
+    db.commit()
+    return get_activity(db, activity_id)
+
+
+def sync_profile_habit_goals(
+    db: sqlite3.Connection,
+    water_liters: float,
+    daily_steps: int,
+) -> dict[str, Any]:
+    """Synchronize Water Hydration and Daily Steps targets with profile recommendations."""
+    water_row = db.execute(
+        "SELECT id FROM activities WHERE title = 'Water Hydration' "
+        "UNION ALL "
+        "SELECT id FROM activities WHERE category = 'Hydration' "
+        "LIMIT 1"
+    ).fetchone()
+    if water_row:
+        water_act = update_activity_target(db, int(water_row["id"]), float(water_liters))
+    else:
+        water_id = add_activity(
+            db,
+            title="Water Hydration",
+            category="Hydration",
+            target_value=float(water_liters),
+            unit="L",
+        )
+        water_act = get_activity(db, water_id)
+
+    steps_row = db.execute(
+        "SELECT id FROM activities WHERE title = 'Daily 10k Steps' "
+        "UNION ALL "
+        "SELECT id FROM activities WHERE category = 'Steps' "
+        "LIMIT 1"
+    ).fetchone()
+    if steps_row:
+        steps_act = update_activity_target(db, int(steps_row["id"]), float(daily_steps))
+    else:
+        steps_id = add_activity(
+            db,
+            title="Daily 10k Steps",
+            category="Steps",
+            target_value=float(daily_steps),
+            unit="steps",
+        )
+        steps_act = get_activity(db, steps_id)
+
+    return {
+        "water_activity": water_act,
+        "steps_activity": steps_act,
+        "water_liters": float(water_liters),
+        "daily_steps": int(daily_steps),
+    }
+
+
 def get_health_sync_config(db: sqlite3.Connection) -> dict[str, Any]:
     """Fetch the single-row health_sync_config, creating default if missing."""
     row = db.execute(
@@ -720,5 +799,7 @@ __all__ = [
     "restore_backup",
     "sync_health_connect_range",
     "sync_health_connect_steps",
+    "sync_profile_habit_goals",
+    "update_activity_target",
     "update_health_sync_config",
 ]

@@ -19,6 +19,7 @@ min_sdk_version = 26
 "android.permission.INTERNET" = true
 "android.permission.ACTIVITY_RECOGNITION" = true
 "android.permission.health.READ_STEPS" = true
+"android.permission.POST_NOTIFICATIONS" = true
 
 [tool.flet.android.queries]
 packages = [

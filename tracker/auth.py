@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 
 from tracker.service import TIMESTAMP_FMT, TrackerError
+from tracker.training_plan import VALID_GENDERS, normalize_gender
 
 
 def hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
@@ -63,6 +64,7 @@ def register_user(
     weight: float | None = None,
     height: float | None = None,
     personal_goals: str = "",
+    gender: str | None = None,
 ) -> dict[str, Any]:
     """Register a new user account with hashed credentials and optional profile metrics."""
     clean_username = (username or "").strip().lower()
@@ -77,6 +79,12 @@ def register_user(
     if len(clean_password) < 4:
         raise TrackerError("Password must be at least 4 characters")
 
+    clean_gender: str | None = None
+    if gender is not None and str(gender).strip():
+        clean_gender = normalize_gender(gender)
+        if clean_gender not in VALID_GENDERS:
+            raise TrackerError("Gender must be 'male' or 'female'")
+
     existing = db.execute(
         "SELECT id FROM users WHERE username = ?", (clean_username,)
     ).fetchone()
@@ -87,8 +95,8 @@ def register_user(
     if age is not None and str(age).strip():
         try:
             clean_age = int(age)
-            if clean_age < 5 or clean_age > 120:
-                raise TrackerError("Age must be between 5 and 120")
+            if clean_age < 18 or clean_age > 120:
+                raise TrackerError("Age must be between 18 and 120")
         except ValueError as exc:
             raise TrackerError("Age must be an integer") from exc
 
@@ -96,8 +104,8 @@ def register_user(
     if weight is not None and str(weight).strip():
         try:
             clean_weight = round(float(weight), 1)
-            if clean_weight <= 20 or clean_weight > 400:
-                raise TrackerError("Weight must be between 20 and 400 kg")
+            if clean_weight < 30 or clean_weight > 300:
+                raise TrackerError("Weight must be between 30 and 300 kg")
         except ValueError as exc:
             raise TrackerError("Weight must be a number") from exc
 
@@ -116,8 +124,8 @@ def register_user(
     cursor = db.execute(
         """
         INSERT INTO users (
-            username, password_hash, salt, full_name, age, weight, height, personal_goals, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            username, password_hash, salt, full_name, age, weight, height, gender, personal_goals, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             clean_username,
@@ -127,6 +135,7 @@ def register_user(
             clean_age,
             clean_weight,
             clean_height,
+            clean_gender,
             clean_goals,
             now_str,
         ),
@@ -191,7 +200,7 @@ def get_user_by_id(db: sqlite3.Connection, user_id: int) -> dict[str, Any] | Non
     """Retrieve user record by primary key."""
     row = db.execute(
         """
-        SELECT id, username, full_name, age, weight, height, personal_goals, created_at
+        SELECT id, username, full_name, age, weight, height, gender, personal_goals, created_at
         FROM users WHERE id = ?
         """,
         (user_id,),
@@ -207,17 +216,24 @@ def update_profile(
     weight: float | None,
     height: float | None,
     personal_goals: str,
+    gender: str | None = None,
 ) -> dict[str, Any]:
     """Validate and update user profile attributes."""
     clean_full_name = (full_name or "").strip()
     clean_goals = (personal_goals or "").strip()
 
+    clean_gender: str | None = None
+    if gender is not None and str(gender).strip():
+        clean_gender = normalize_gender(gender)
+        if clean_gender not in VALID_GENDERS:
+            raise TrackerError("Gender must be 'male' or 'female'")
+
     clean_age: int | None = None
     if age is not None and str(age).strip():
         try:
             clean_age = int(age)
-            if clean_age < 5 or clean_age > 120:
-                raise TrackerError("Age must be between 5 and 120")
+            if clean_age < 18 or clean_age > 120:
+                raise TrackerError("Age must be between 18 and 120")
         except ValueError as exc:
             raise TrackerError("Age must be an integer") from exc
 
@@ -225,8 +241,8 @@ def update_profile(
     if weight is not None and str(weight).strip():
         try:
             clean_weight = round(float(weight), 1)
-            if clean_weight <= 20 or clean_weight > 400:
-                raise TrackerError("Weight must be between 20 and 400 kg")
+            if clean_weight < 30 or clean_weight > 300:
+                raise TrackerError("Weight must be between 30 and 300 kg")
         except ValueError as exc:
             raise TrackerError("Weight must be a number") from exc
 
@@ -242,10 +258,19 @@ def update_profile(
     db.execute(
         """
         UPDATE users
-        SET full_name = ?, age = ?, weight = ?, height = ?, personal_goals = ?
+        SET full_name = ?, age = ?, weight = ?, height = ?,
+            gender = COALESCE(?, gender), personal_goals = ?
         WHERE id = ?
         """,
-        (clean_full_name, clean_age, clean_weight, clean_height, clean_goals, user_id),
+        (
+            clean_full_name,
+            clean_age,
+            clean_weight,
+            clean_height,
+            clean_gender,
+            clean_goals,
+            user_id,
+        ),
     )
     db.commit()
     user = get_user_by_id(db, user_id)
@@ -255,7 +280,7 @@ def update_profile(
 
 
 def ensure_guest_user(db: sqlite3.Connection) -> dict[str, Any]:
-    """Provide a instant Guest user account for quick preview without registration."""
+    """Provide an instant Guest user account for quick preview without registration."""
     guest = db.execute("SELECT * FROM users WHERE username = 'guest'").fetchone()
     if guest:
         user_id = int(guest["id"])
@@ -267,8 +292,9 @@ def ensure_guest_user(db: sqlite3.Connection) -> dict[str, Any]:
         username="guest",
         password="guestpassword123",
         full_name="Guest Athlete",
-        age=20,
-        weight=70.0,
+        age=22,
+        weight=72.5,
         height=175.0,
+        gender="male",
         personal_goals="Explore the app and build a 7-day habit streak!",
     )

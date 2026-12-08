@@ -10,7 +10,7 @@
 [![Flet 1.1.2](https://img.shields.io/badge/Flet-1.1.2-4F46E5?style=for-the-badge&logo=flutter&logoColor=white)](https://flet.dev/)
 [![SQLite 3](https://img.shields.io/badge/SQLite-3-0284C7?style=for-the-badge&logo=sqlite&logoColor=white)](https://sqlite.org/)
 [![Languages](https://img.shields.io/badge/Languages-KZ%20%7C%20RU%20%7C%20EN-FF5722?style=for-the-badge)](#-key-features)
-[![Tests](https://img.shields.io/badge/Tests-48%20Passing-10B981?style=for-the-badge)](#-testing--code-quality)
+[![Tests](https://img.shields.io/badge/Tests-62%20Passing-10B981?style=for-the-badge)](#-testing--code-quality)
 [![Coverage](https://img.shields.io/badge/Coverage-91%25-10B981?style=for-the-badge)](#-testing--code-quality)
 
 </div>
@@ -27,7 +27,9 @@
 - **🌍 Instant Trilingual Support (`KZ` / `RU` / `EN`)**: Switch effortlessly between **Kazakh (Қазақша)**, **Russian (Русский)**, and **English** at any time via the header pill switcher — every label, dialog, alert, and BMI category updates live.
 - **🌓 Athletic Studio (Light) & Obsidian Arena (Dark) Themes**: Toggle between a razor-sharp slate-white canvas and a deep obsidian night mode from the top navigation bar.
 - **🔐 Local Authentication & Persistent Sessions**: Sign up, log in with **SHA-256 salted password hashing**, or enter immediately via **Continue as Guest**.
-- **🏃 Athlete Profile & Real-Time BMI Engine**: Store full name, age, weight (`kg`), height (`cm`), personal fitness goals, and automatically compute **BMI score & health category badge** alongside lifetime streak stats.
+- **🏃 Athlete Profile, Gender & Real-Time Training Plan**: Select Male/Female gender on registration or in Profile, validate body metrics (`18+` age, `30–300 kg` weight), compute **BMI**, and immediately recalculate a personalized **My Training Plan** (weekly cardio, strength days, age-grouped daily steps `10,000 / 8,500 / 7,000`, clamped hydration norm, heart rate zones, and a 7-day schedule in `KZ / RU / EN`). Saving automatically syncs **Water Hydration** and **Daily 10k Steps** habit goals.
+- **🤖 Privacy-First AI Coach (`ИИ-помощник`)**: Built into the Profile tab with optional user-supplied free **Gemini API** key stored strictly locally on device and a smart built-in offline fallback coach. Motivates streaks, runs weekly reviews, and suggests habits in `KZ / RU / EN` using only anonymized habit/streak/BMI summaries (never names, passwords, or medications). Includes clear non-medical disclaimers.
+- **💊 Medication Reminders (`Дәрі ішу керек`)**: Offline-first reminder card on the Habits tab supporting medication name, free-text dosage notes, multiple daily intake times, start/end dates, nearest upcoming dose countdown, live due-time alerts, **"Taken ✓"** history tracking, and red **"Missed"** highlights. Stored strictly locally on device and never sent to AI.
 - **👟 Hybrid Google Health Connect & Hardware Pedometer**: Built-in custom Flet Flutter extension (`flet_health_steps`) combining Android **Google Health Connect** (`health`) for 7-day history + Google Fit / smartwatch sync with a **Hardware Step Sensor** (`pedometer` / `TYPE_STEP_COUNTER`) fallback that counts steps immediately even without Google Fit configured (plus an interactive demo simulator on Web/Desktop).
 - **🔥 Real-Time Streak Engine**: Automatically calculates both **Current Streak** (supporting grace if today hasn't been logged yet, and broken-chain detection) and **Longest Best Streak** per habit.
 - **🎯 Interactive Daily Check-In Studio**: Features a circular completion ring, smooth slider control, instant `+25%`, `+50%`, and `100% Goal` boost buttons, plus optional workout notes.

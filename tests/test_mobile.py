@@ -189,37 +189,56 @@ def test_auth_and_profile_workflows() -> None:
     assert ui.auth_mode == "login"
     assert ui.auth_name_in.visible is False
 
-    # 2. Registration validation failure
+    # 2. Registration validation failures (missing gender, short username/password)
+    ui.auth_user_in.value = "athlete_john"
+    ui.auth_pass_in.value = "secure2026"
+    ui.auth_name_in.value = "John Doe"
+    ui._on_register()
+    assert ui.last_error is True
+    assert ui.auth_error_text.visible is True
+    assert ui.current_user is None
+
+    ui._on_select_auth_gender("male")
     ui.auth_user_in.value = "ab"  # Too short
     ui.auth_pass_in.value = "123"  # Too short
     ui._on_register()
     assert ui.last_error is True
 
-    # 3. Successful registration
+    # 3. Successful registration with gender selected
     ui.auth_user_in.value = "athlete_john"
     ui.auth_pass_in.value = "secure2026"
     ui.auth_name_in.value = "John Doe"
     ui._on_register()
     assert ui.current_user is not None
     assert ui.current_user["username"] == "athlete_john"
+    assert ui.current_user["gender"] == "male"
     assert "John" in ui.last_message
 
-    # 4. View and update profile
+    # 4. View and update profile (also syncs Water Hydration and Daily Steps goals)
     ui.render_tab(4)
     ui.profile_name_in.value = "John Champion"
-    ui.profile_age_in.value = "24"
-    ui.profile_weight_in.value = "78.0"
+    ui.profile_age_in.value = "22"
+    ui.profile_weight_in.value = "72.5"
     ui.profile_height_in.value = "182.0"
     ui.profile_goals_in.value = "Run 15km weekly and achieve 90% score"
+    ui._on_profile_gender_change("male")
     ui._on_save_profile()
     assert ui.last_error is False
+    assert ui.profile_error_text.visible is False
     assert ui.current_user["full_name"] == "John Champion"
-    assert ui.current_user["age"] == 24
+    assert ui.current_user["age"] == 22
+    assert "2.5" in ui.last_message and "10000" in ui.last_message
 
-    # 5. Profile validation error handling
+    # 5. Profile validation error handling (inline error shown under fields)
+    ui.profile_age_in.value = "16"
+    ui._on_save_profile()
+    assert ui.last_error is True
+    assert ui.profile_error_text.visible is True
+
     ui.profile_age_in.value = "invalid_age"
     ui._on_save_profile()
     assert ui.last_error is True
+    assert ui.profile_error_text.visible is True
 
     # 6. Logout workflow
     ui._on_logout()
