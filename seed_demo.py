@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from datetime import date, timedelta
+from pathlib import Path
 
 from tracker.auth import register_user, set_active_session
 from tracker.db import DEFAULT_DB_NAME, connect
@@ -16,9 +18,11 @@ from tracker.service import (
 )
 
 
-def seed_database(db_path: str = DEFAULT_DB_NAME) -> None:
+def seed_database(db_path: str | None = None) -> None:
     """Populate SQLite database with sample habits, streaks, profile, and a backup."""
-    db = connect(db_path)
+    target_path = db_path or os.environ.get("TRACKER_DB_PATH", DEFAULT_DB_NAME)
+    Path(target_path).parent.mkdir(parents=True, exist_ok=True)
+    db = connect(target_path)
 
     # Seed demo user account
     try:
@@ -87,7 +91,7 @@ def seed_database(db_path: str = DEFAULT_DB_NAME) -> None:
 
     export_backup(db, "backups/demo_snapshot.json")
     db.close()
-    print(f"Seeded {len(act_ids)} activities and 7-day logs into '{db_path}'.")
+    print(f"Seeded {len(act_ids)} activities and 7-day logs into '{target_path}'.")
 
 
 if __name__ == "__main__":

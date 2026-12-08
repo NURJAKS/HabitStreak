@@ -4143,7 +4143,8 @@ def main(page: ft.Page) -> None:
     page.window.height = MOBILE_HEIGHT
     page.padding = 16
 
-    db_path = _resolve_app_path(DEFAULT_DB_NAME)
+    db_path = _resolve_app_path(os.environ.get("TRACKER_DB_PATH", DEFAULT_DB_NAME))
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     db = connect(db_path)
     controller = ActivityTrackerUI(
         page, db, initial_lang=init_lang, is_dark=init_dark

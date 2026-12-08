@@ -1,0 +1,22 @@
+services:
+  habitstreak:
+    build: .
+    container_name: habitstreak-app
+    restart: unless-stopped
+    environment:
+      - PORT=8550
+      - TRACKER_DB_PATH=/app/data/activity_tracker.sqlite
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+    volumes:
+      - habitstreak_data:/app/data
+      - habitstreak_backups:/app/backups
+    networks:
+      - proxy_net
+
+volumes:
+  habitstreak_data:
+  habitstreak_backups:
+
+networks:
+  proxy_net:
+    external: true
